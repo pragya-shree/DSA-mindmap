@@ -1,187 +1,48 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>DSA patterns mindmap</title>
-<meta name="claude:search" content="A personal DSA practice tracker drawn as an expandable mindmap of patterns. Add questions with notes and C++ code, follow a four-a-day goal, streaks, a heatmap and revision, and back up to JSON. Navy, cream and coral.">
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=Kaushan+Script&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
-<style>
-:root{--bg:#020C45;--panel:#0b1756;--line:#2c3877;--ink:#F5EBDD;--mute:#b4b7d6;--coral:#E98270;color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
-*{box-sizing:border-box}html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--ink);font:15px/1.5 'Atkinson Hyperlegible',system-ui,sans-serif;display:flex;flex-direction:column}
-h2,h3,.brand{font-family:'Bricolage Grotesque',system-ui,sans-serif;margin:0 0 8px}
-header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line)}
-.brand{margin:0 auto 0 0;font-size:18px}
-button,input,select,textarea{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-button{cursor:pointer}button.on,button.pri{background:var(--coral);color:#020C45;border-color:var(--coral);font-weight:700}
-:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
-main{flex:1;min-height:0;position:relative}
-.page{height:100%;overflow:auto;padding:16px;max-width:900px;margin:auto}
-#map{width:100%;height:100%;touch-action:none;cursor:grab;user-select:none}
-#map g[data-a]{cursor:pointer}#map text{fill:var(--ink);font-size:14px}
-.tools{position:absolute;right:10px;top:10px;display:flex;gap:4px}
-.info[hidden]{display:none}.info{position:absolute;left:10px;bottom:10px;right:10px;width:fit-content;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
-aside{position:fixed;top:0;bottom:0;right:0;width:min(520px,100%);background:var(--panel);border-left:3px solid var(--coral);overflow:auto;padding:16px;padding-top:calc(16px + env(safe-area-inset-top,0px));padding-bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:5}
-aside label{display:block;margin:8px 0 0;color:var(--mute);font-size:13px}
-aside input,aside select,aside textarea{width:100%;background:var(--bg)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
-pre{background:var(--bg);padding:10px;border-radius:8px;overflow:auto;font-size:13px}
-.k{color:var(--coral)}.s{color:#9bd69b}.c{color:#8f95c4}.n{color:#f2c66d}
-.row{display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0;flex-wrap:wrap}
-.row b{flex:1;min-width:160px;cursor:pointer}
-.stats{display:flex;flex-wrap:wrap;gap:8px 28px;margin:10px 0 20px}.stats b{display:block;font:700 26px 'Bricolage Grotesque',sans-serif}
-.heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,13px);gap:3px;overflow-x:auto;padding-bottom:8px}
-.heat i{width:13px;height:13px;border-radius:3px;background:var(--line);cursor:pointer}
-.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--coral)}
-summary{cursor:pointer;padding:6px 0}details details{margin-left:18px}
-.mute{color:var(--mute)}
-header{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;border:0;padding:10px 16px;z-index:4;pointer-events:none;flex-wrap:nowrap}
-header>*{pointer-events:auto}
-.brand{font:400 30px/1.5 'Kaushan Script',cursive;color:var(--coral)}
-#today{display:none;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:4px 12px}
-#nav{position:absolute;right:16px;top:58px;display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px}
-#nav[hidden]{display:none}
-.page{padding-top:76px}
-.tools{top:auto;bottom:12px;flex-direction:column}.tools button{min-width:40px}
-.info{right:70px}
-#map{background:radial-gradient(#F5EBDD1f 1px,transparent 1.5px) 0 0/26px 26px,radial-gradient(ellipse at center,#16247a,var(--bg) 70%)}
-#map g[data-a] rect{transition:filter .15s}#map g[data-a]:hover rect{filter:brightness(1.35)}
-</style></head><body>
-<header><div class="brand">DSA patterns</div><span id="today"></span><button id="menu" aria-label="Menu" aria-expanded="false">☰</button><nav id="nav" hidden></nav></header>
-<main id="main"></main><aside id="drawer" hidden></aside>
-<script>
-const TAX=`Arrays:Prefix Sum,Sliding Window,Kadane's / Subarray,Binary Search
-String:Two Pointers,Pattern Matching (KMP),Anagram / Frequency Count,Palindromes
-Hashing:Hash Map,Frequency Map,Count Distinct Elements,Group Anagrams,Two Sum
-Stack:Monotonic Stack,Balanced Parentheses,Next Greater / Smaller,Min Stack
-Queue / Deque:Sliding Window Maximum,First Negative in Window,Deque Optimization,Design Queue
-Linked List:Pointer Techniques,Pointer Techniques › Fast-Slow,Pointer Techniques › Cycle Detection,Reversal,Merge Lists
-Trees:Binary Tree Traversal,Binary Search Tree,Lowest Common Ancestor,Tree Construction
-Recursion:Backtracking,Divide & Conquer,Tree / Graph Recursion,Memoization
-Heap:Priority Queue,Top K Elements,Heapify / Heap Sort
-Graphs:BFS,DFS,Shortest Path (Dijkstra),Topological Sort
-Trie:Insert / Search,Prefix Problems,Word Break
-Dynamic Programming:1D DP,2D DP,Knapsack DP,DP on Trees
-Greedy:Activity Selection,Interval Scheduling,Huffman Coding
-Bit Manipulation:Basic Operations,Counting Set Bits,XOR Tricks
-Advanced Patterns:Two Pointers,Meet in the Middle,Sweep Line
-Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l=>{const[n,p]=l.split(':');return{n,p:p.split(',')}});
-const COL='#E98270 #f2c66d #9bd69b #6fd3d0 #7cb8f7 #a7a4f5 #d39bea #f29ac0 #ff9f68 #cfe07a #70d6a8 #68c5ee #8fa8ff #c58ff0 #f585a5 #e5b48c'.split(' ');
-const ST=['Not Started','Attempted','Solved','Revision Needed'],MARK={'Not Started':['○','#b4b7d6'],Attempted:['◐','#f2c66d'],Solved:['●','#9bd69b'],'Revision Needed':['↻','#E98270']};
-const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
-const day=(d=new Date)=>d.toLocaleDateString('en-CA'),ago=n=>{const d=new Date;d.setDate(d.getDate()-n);return day(d)};
-let S={q:[],custom:{}},idb,canSave=true,view=innerWidth<700?'List':'Map',open=new Set,sel='',cur=null,T={x:0,y:0,k:0},flt={text:'',st:'',df:''},pick=day(),dl=null,timer;
-const pats=i=>[...TAX[i].p,...(S.custom[TAX[i].n]||[])],key=(i,p)=>TAX[i].n+'|'+p;
-const inT=i=>S.q.filter(q=>q.links.some(l=>l.startsWith(TAX[i].n+'|'))),inP=k=>S.q.filter(q=>q.links.some(l=>l==k||l.startsWith(k+' › ')));
-const solved=q=>!!q.solved;
-function stat(a){const s=a.filter(solved).length,t=a.filter(q=>!q.solved&&q.status!='Not Started').length;return{n:a.length,s,t,p:a.length-s-t,pc:a.length?Math.round(s/a.length*100):0}}
-const line=x=>`${x.n} total, ${x.s} solved, ${x.t} attempted, ${x.p} pending, ${x.pc}% complete`;
-function save(){if(!canSave||!idb)return;const r=idb.transaction('d','readwrite').objectStore('d').put(S,'state');r.onerror=()=>alertBar('Save failed. Export a backup now.')}
-function alertBar(m){$('#today').textContent=m;$('#today').style.display='inline'}
-function tally(){const n=S.q.filter(q=>q.solved==day()).length;if(canSave)$('#today').textContent=`Today ${n}/4`}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="robots" content="noindex, nofollow">
+  <title>DSA patterns mindmap</title>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=Kaushan+Script&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Auth Gate (shown by default; zero personal data is loaded until owner auth succeeds) -->
+  <section id="auth-screen" class="auth-screen" aria-label="Owner login">
+    <div class="auth-card">
+      <h1 class="auth-brand">DSA patterns</h1>
+      <div class="auth-lock-wrap">
+        <span class="auth-lock" aria-hidden="true">&#128274; Private owner-only tracker</span>
+      </div>
+      <div id="auth-body">
+        <div class="auth-loading">
+          <div class="spinner" aria-hidden="true"></div>
+          <p>Checking session&hellip;</p>
+        </div>
+      </div>
+    </div>
+  </section>
 
-function tree(){
- const node=(id,label,color,kids,a,extra)=>({id,label,color,kids,a,...extra});
- const topics=TAX.map((t,i)=>{const x=stat(inT(i)),id='t'+i,c=COL[i];
-  const pn=p=>{const k=key(i,p),y=stat(inP(k)),subs=pats(i).filter(z=>z.startsWith(p+' › ')).map(pn);
-   const qs=open.has(k)?[...inP(k).filter(q=>q.links.includes(k)).map(q=>node('q',`${MARK[q.status][0]} ${q.title||'Untitled question'}`,MARK[q.status][1],[],'q:'+q.id)),node('add','+ Add question',c,[],'add:'+k)]:[];
-   return node(k,`${p.split(' › ').pop()}  ${y.n}`,c,[...subs,...qs],'o:'+k)};
-  return node(id,`${t.n}  ${x.n}`,c,open.has(id)?pats(i).filter(p=>!p.includes(' › ')).map(pn):[],'o:'+id,{top:1})});
- return topics}
-function drawMap(){
- let out='';const W=n=>n.label.length*(n.top?9:8)+30;
- const size=n=>n.h=Math.max(n.top?50:40,n.kids.reduce((s,k)=>s+size(k),0));
- const place=(n,x,y,d,px,py)=>{const w=W(n),sx=d>0?x:x-w,m=(px+x)/2;
-  out+=`<path d="M${px} ${py}C${m} ${py} ${m} ${y} ${x} ${y}" fill="none" stroke="${n.color}" stroke-width="${n.top?4:2}" opacity=".75"/><g data-a="${E(n.a)}" tabindex="0" role="button"><rect x="${sx}" y="${y-(n.top?19:15)}" width="${w}" height="${n.top?38:30}" rx="${n.top?19:15}" fill="${n.top?n.color:'#0b1756'}" stroke="${n.color}"/><text x="${sx+w/2}" y="${y+5}" text-anchor="middle" ${n.top?'style="fill:#020C45;font-weight:700"':''}>${E(n.label)}</text></g>`;
-  let cy=y-n.kids.reduce((s,k)=>s+k.h,0)/2;for(const k of n.kids){place(k,x+d*(w+46),cy+k.h/2,d,x+d*w,y);cy+=k.h}};
- const t=tree();[[t.slice(0,8),1],[t.slice(8),-1]].forEach(([g,d])=>{g.forEach(size);const gap=10;let y=-g.reduce((s,n)=>s+n.h+gap,0)/2;for(const n of g){place(n,d*190,y+n.h/2,d,d*80,0);y+=n.h+gap}});
- $('#vp').innerHTML=out+`<ellipse rx="112" ry="62" fill="none" stroke="#E98270" stroke-opacity=".35" stroke-width="2"/><ellipse rx="100" ry="52" fill="#F5EBDD" stroke="#E98270" stroke-width="5"/><text text-anchor="middle" y="9" style="fill:#020C45;font:400 26px 'Kaushan Script',cursive">DSA Patterns</text>`;
- move();info();floor()}
-const move=()=>$('#vp')?.setAttribute('transform',`translate(${T.x} ${T.y}) scale(${T.k})`);
-function info(){const el=$('.info');let a=S.q,n='All questions';if(sel[0]=='t'&&!sel.includes('|')){a=inT(+sel.slice(1));n=TAX[+sel.slice(1)].n}else if(sel){a=inP(sel);n=sel.replace('|',', ')}
- const x=stat(a);el.hidden=!sel;el.innerHTML=`<b>${E(n)}</b><div class="bar"><i style="width:${x.pc}%"></i></div><small>${line(x)}</small>`}
-function fitK(){const r=$('#map').getBoundingClientRect(),b=$('#vp').getBBox();return Math.min(1.3,r.width/(b.width+30),(r.height-140)/b.height)}
-const floor=()=>{const b=$('[data-z=".8"]');if(b)b.hidden=T.k<=fitK()*1.01};
-function zoom(f,cx,cy){const r=$('#map').getBoundingClientRect();cx??=r.width/2;cy??=r.height/2;const k=Math.min(2.5,Math.max(Math.min(fitK(),T.k),T.k*f));T.x=cx-(cx-T.x)*k/T.k;T.y=cy-(cy-T.y)*k/T.k;T.k=k;move();floor()}
-function fit(){const r=$('#map').getBoundingClientRect(),b=$('#vp').getBBox();if(r.width<50||r.height<200)return;T.k=fitK();T.x=r.width/2-(b.x+b.width/2)*T.k;T.y=r.height/2-(b.y+b.height/2)*T.k;move();floor()}
-function wire(){const m=$('#map'),P=new Map;new ResizeObserver(()=>m.isConnected&&fit()).observe(m);let moved=0,down=null;
- m.onpointerdown=e=>{P.set(e.pointerId,e);moved=0;down=e.target.closest('[data-a]')};
- m.onpointermove=e=>{const o=P.get(e.pointerId);if(!o)return;const other=[...P.values()].find(p=>p.pointerId!=e.pointerId);
-  if(other){const d=a=>Math.hypot(a.clientX-other.clientX,a.clientY-other.clientY),r=m.getBoundingClientRect();zoom(d(e)/d(o)||1,other.clientX-r.left,other.clientY-r.top);moved=9}
-  else{T.x+=e.clientX-o.clientX;T.y+=e.clientY-o.clientY;moved+=Math.abs(e.clientX-o.clientX)+Math.abs(e.clientY-o.clientY);move()}P.set(e.pointerId,e)};
- m.onpointerup=e=>{P.delete(e.pointerId);if(moved<6&&down)act(down.dataset.a)};
- m.onpointercancel=m.onpointerleave=e=>P.delete(e.pointerId);
- m.onkeydown=e=>{const g=e.target.closest('[data-a]');if(g&&e.key=='Enter')act(g.dataset.a)};
- m.onwheel=e=>{e.preventDefault();const r=m.getBoundingClientRect();zoom(e.deltaY<0?1.12:.89,e.clientX-r.left,e.clientY-r.top)}}
-function act(a){const i=a.indexOf(':'),t=a.slice(0,i),v=a.slice(i+1);
- if(t=='q')return edit(v);
- if(t=='add'){const q={id:crypto.randomUUID(),title:'',url:'',platform:'LeetCode',diff:'Medium',status:'Not Started',links:[v],attempted:'',solved:'',revisions:[],updated:Date.now()};S.q.push(q);save();return edit(q.id)}
- sel=v;open.has(v)?open.delete(v):open.add(v);view=='Map'?drawMap():render()}
+  <!-- Protected Application Shell (hidden until server verifies owner identity) -->
+  <div id="app" hidden>
+    <header>
+      <div class="brand">DSA patterns</div>
+      <span id="sync" role="status" aria-live="polite"></span>
+      <span id="today"></span>
+      <button id="menu" aria-label="Menu" aria-expanded="false">&#9776;</button>
+      <nav id="nav" hidden></nav>
+    </header>
+    <main id="main"></main>
+    <div id="q-modal-backdrop" class="q-modal-backdrop" hidden>
+      <div id="q-modal" class="q-modal" role="dialog" aria-modal="true" aria-labelledby="qm-title"></div>
+    </div>
+  </div>
 
-const rows=a=>a.map(q=>`<div class="row"><span style="color:${MARK[q.status][1]}">${MARK[q.status][0]} ${q.status}</span><b tabindex="0" data-a="q:${E(q.id)}">${E(q.title||'Untitled question')}</b><small class="mute">${E(q.diff)}, ${E(q.links.map(l=>l.replace('|',' / ')).join('; '))}. Revised ${q.revisions.length}×</small>${view=='Revision'&&q.status=='Revision Needed'?`<button data-rev="${E(q.id)}">Mark revised</button><small>${E(q.revnote)}</small>`:''}</div>`).join('')||'<p class="mute">Nothing here yet. Add a question from any pattern on the map or list.</p>';
-function results(){const t=flt.text.toLowerCase();let a=S.q.filter(q=>(!t||[q.title,q.diff,q.status,...q.links].join(' ').toLowerCase().includes(t))&&(!flt.df||q.diff==flt.df)&&(!flt.st||(flt.st=='Solved'?solved(q):flt.st=='Pending'?!q.solved&&q.status=='Not Started':q.status==flt.st)));$('#res').innerHTML=rows(a)}
-function progress(){
- const days=new Set(S.q.map(q=>q.solved).filter(Boolean));let cs=0,i=days.has(day())?0:1;while(days.has(ago(i++)))cs++;
- let best=0,run=0,prev=0;[...days].sort().forEach(d=>{const n=Date.parse(d)/864e5;run=n-prev==1?run+1:1;prev=n;best=Math.max(best,run)});
- const cnt=d=>S.q.filter(q=>q.solved==d).length,td=cnt(day()),x=stat(S.q),wk=[6,5,4,3,2,1,0].map(ago),mon=S.q.filter(q=>q.solved.startsWith(day().slice(0,7))).length,goal=4*+day().slice(8);
- const st=(v,l)=>`<div><b>${v}</b>${l}</div>`;const off=(new Date).getDay(),cells=[];for(let n=52*7+off;n>=0;n--){const d=ago(n),c=cnt(d)+S.q.filter(q=>q.revisions.includes(d)).length;cells.push(`<i data-day="${d}" title="${d}: ${c}" style="${c?`background:var(--coral);opacity:${Math.min(1,.25+c*.19)}`:''}"></i>`)}
- return `<h2>Commit 45: four a day</h2><div class="stats">${st(td+'/4','solved today')}${st(Math.max(0,4-td),'left today')}${st(x.s,'total solved')}${st(x.t,'attempted, unsolved')}${st(x.pc+'%','complete')}${st(cs,'day streak')}${st(best,'longest streak')}</div>
- <h3>Last 7 days</h3>${wk.map(d=>`<div class="row"><span>${d}</span><div class="bar" style="flex:1"><i style="width:${Math.min(100,cnt(d)*25)}%"></i></div>${cnt(d)}/4</div>`).join('')}
- <p>This month: ${mon} solved of a ${goal} target to date.</p><div class="heat">${cells.join('')}</div>
- <h3>${pick}</h3>${rows(S.q.filter(q=>[q.solved,q.attempted,...q.revisions].includes(pick)))}`}
-function render(){
- $('#nav').innerHTML=['Map','List'].map(v=>`<button data-v="${v}" class="${v==view?'on':''}">${v}</button>`).join(' ');tally();const m=$('#main');
- if(view=='Map'){m.innerHTML=`<svg id="map" aria-label="DSA mindmap"><g id="vp"></g></svg><div class="tools"><button data-z="1.25" aria-label="Zoom in">+</button><button data-z=".8" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="fold">Collapse all</button></div><div class="info"></div>`;T.k||=1;wire();drawMap();fit();return}
- let h='';
- if(view=='List'){const html=n=>n.a.startsWith('o:')?`<details ${open.has(n.id)?'open':''}><summary data-sum="${E(n.id)}" style="color:${n.color}">${E(n.label)}</summary>${n.kids.map(html).join('')}</details>`:`<div class="row"><b data-a="${E(n.a)}" tabindex="0" style="color:${n.color}">${E(n.label)}</b></div>`;h=tree().map(html).join('')}
- if(view=='Progress')h=progress();
- if(view=='Revision')h=`<h2>Waiting for revision</h2>${rows(S.q.filter(q=>q.status=='Revision Needed'))}<h2 style="margin-top:24px">Revised before</h2>${rows(S.q.filter(q=>q.revisions.length&&q.status!='Revision Needed'))}`;
- if(view=='Search'){const o=(k,a,l)=>`<select data-f="${k}"><option value="">${l}</option>${a.map(v=>`<option ${flt[k]==v?'selected':''}>${v}</option>`).join('')}</select>`;h=`<input data-f="text" placeholder="Title, topic or pattern" aria-label="Search" value="${E(flt.text)}"> ${o('st',['Solved','Attempted','Pending','Revision Needed'],'Any status')} ${o('df',['Easy','Medium','Hard'],'Any difficulty')}<div id="res"></div>`}
- if(view=='Backup')h=`<h2>Backup and restore</h2><p>Your data stays in this browser only. Export regularly.</p>${dl?'<button class="pri" data-x="1">Export JSON file</button> ':''}<button data-show="1">Show JSON to copy</button><p><label>Restore from a file (merges, never deletes)<br><input type="file" id="imp" accept=".json,application/json"></label></p><p id="msg" role="status"></p><textarea id="raw" rows="12" style="width:100%" hidden readonly aria-label="Backup JSON"></textarea>
- <h2>Add a pattern</h2><select id="nt" aria-label="Topic">${TAX.map(t=>`<option>${t.n}</option>`).join('')}</select> <input id="np" placeholder="Pattern name" aria-label="Pattern name"> <button data-np="1">Add pattern</button>`;
- m.innerHTML=`<div class="page">${h}</div>`;if(view=='Search')results()}
-
-const hi=c=>E(c).replace(/&#34;/g,'"').replace(/(\/\/[^\n]*)|("[^"\n]*")|\b(int|long|char|bool|void|auto|const|for|while|if|else|return|class|struct|public|private|vector|string|using|namespace|include|break|continue)\b|(?<![&#\w])(\d+)\b/g,(m,c,s,k,n)=>`<span class="${c?'c':s?'s':k?'k':'n'}">${m}</span>`);
-const NOTES=[['objective','Problem objective'],['observation','Main observation'],['hint','Hint'],['approach','Approach'],['logic','Important logic'],['time','Time complexity'],['space','Space complexity'],['code','Code (C++)'],['notes','Personal notes and mistakes'],['revnote','Revision note']];
-function edit(id){cur=S.q.find(q=>q.id==id);if(!cur)return;const q=cur,d=$('#drawer');
- const inp=(k,l,t='text')=>`<label>${l}<input type="${t}" data-k="${k}" value="${E(q[k])}"></label>`;
- const sl=(k,l,a)=>`<label>${l}<select data-k="${k}">${a.map(v=>`<option ${q[k]==v?'selected':''}>${v}</option>`).join('')}</select></label>`;
- d.hidden=false;d.innerHTML=`<button data-close="1">Done</button> <button data-rev="${E(q.id)}">Mark revised today</button> <button data-flag="1">Needs revision</button>
- ${inp('title','Question title')}${inp('url','Problem URL','url')}${/^https?:\/\//.test(q.url)?`<a href="${E(q.url)}" target="_blank" rel="noopener" style="color:var(--coral)">Open problem</a>`:''}
- <div class="two">${sl('status','Status',ST)}${sl('diff','Difficulty',['Easy','Medium','Hard'])}${inp('platform','Platform')}${inp('attempted','Date attempted','date')}${inp('solved','Date solved','date')}</div>
- <label>Topics and patterns (select several to cross-link)<select multiple size="6" data-k="links">${TAX.map((t,i)=>`<optgroup label="${t.n}">${pats(i).map(p=>`<option value="${E(key(i,p))}" ${q.links.includes(key(i,p))?'selected':''}>${E(p)}</option>`).join('')}</optgroup>`).join('')}</select></label>
- ${NOTES.map(([k,l])=>`<label>${l}<textarea data-k="${k}" rows="${k=='code'?10:2}" spellcheck="${k!='code'}">${E(q[k])}</textarea></label>${k=='code'?`<pre id="pv">${hi(q.code||'')}</pre>`:''}`).join('')}
- <p class="mute">Changes save as you type. Revision dates: ${E(q.revisions.join(', ')||'none yet')}</p><button data-del="1">Delete question</button>`}
-function setStatus(q,s){q.status=s;if(s=='Solved'){q.solved||=day();q.attempted||=q.solved}if(s=='Attempted'){q.solved='';q.attempted||=day()}if(s=='Not Started')q.solved=q.attempted=''}
-function close(){if(cur&&!cur.title&&!cur.url&&!NOTES.some(([k])=>cur[k])&&cur.status=='Not Started'){S.q=S.q.filter(q=>q!=cur);save()}cur=null;$('#drawer').hidden=true;render()}
-
-document.addEventListener('input',e=>{const el=e.target,k=el.dataset.k;
- if(el.dataset.f){flt[el.dataset.f]=el.value;results()}
- if(!k||!cur)return;cur.updated=Date.now();
- if(k=='links'){const v=[...el.selectedOptions].map(o=>o.value);if(v.length)cur.links=v}
- else if(k=='status'){setStatus(cur,el.value);save();edit(cur.id)}
- else{cur[k]=el.value;if(k=='solved'&&el.value)cur.status!='Revision Needed'&&(cur.status='Solved',$('[data-k=status]').value='Solved');if(k=='solved'&&!el.value&&cur.status=='Solved'){cur.status='Attempted';$('[data-k=status]').value='Attempted'}if(k=='code')$('#pv').innerHTML=hi(el.value)}
- save();tally()});
-document.addEventListener('change',async e=>{if(e.target.id!='imp')return;try{const d=JSON.parse(await e.target.files[0].text());if(!Array.isArray(d.q))throw 0;let n=0;
- for(const q of d.q){if(!q.id||!Array.isArray(q.links)||!ST.includes(q.status))continue;q.revisions||=[];q.solved||='';const i=S.q.findIndex(z=>z.id==q.id);if(i<0){S.q.push(q);n++}else if(q.updated>S.q[i].updated){S.q[i]=q;n++}}
- for(const t in d.custom||{})S.custom[t]=[...new Set([...(S.custom[t]||[]),...d.custom[t]])];save();tally();$('#msg').textContent=`Restored ${n} questions.`}catch{$('#msg').textContent='That file is not a backup from this app.'}});
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-v],[data-a],[data-z],[data-close],[data-rev],[data-flag],[data-del],[data-day],[data-x],[data-show],[data-np],[data-sum]');if(!b||b.closest('#map'))return;const d=b.dataset;
- if(d.v){view=d.v;close()}
- else if(d.sum){sel=d.sum;setTimeout(()=>b.parentNode.open?0:0);e.preventDefault();open.has(d.sum)?open.delete(d.sum):open.add(d.sum);render()}
- else if(d.a)act(d.a);
- else if(d.z){if(d.z=='fit')fit();else if(d.z=='fold'){open.clear();sel='';drawMap();fit()}else zoom(+d.z)}
- else if(d.close)close();
- else if(d.rev){const q=S.q.find(q=>q.id==d.rev);q.revisions.push(day());setStatus(q,'Solved');q.updated=Date.now();save();cur?edit(q.id):render();tally()}
- else if(d.flag){cur.status='Revision Needed';cur.updated=Date.now();save();edit(cur.id)}
- else if(d.del){if(b.textContent!='Confirm delete'){b.textContent='Confirm delete';return}S.q=S.q.filter(q=>q!=cur);cur=null;save();close()}
- else if(d.day){pick=d.day;render()}
- else if(d.x){try{await dl.save({filename:`dsa-backup-${day()}.json`,data:JSON.stringify(S,null,1)})}catch{$('#msg').textContent='Export was not saved. Use “Show JSON to copy” instead.'}}
- else if(d.show){const r=$('#raw');r.hidden=false;r.value=JSON.stringify(S);r.select()}
- else if(d.np){const v=$('#np').value.trim().replace(/[,|]/g,' '),i=TAX.findIndex(t=>t.n==$('#nt').value);if(v&&!pats(i).includes(v)){(S.custom[TAX[i].n]||=[]).push(v);save();$('#np').value='';$('#msg').textContent=`Added ${v}.`}}});
-document.addEventListener('click',e=>{const m=$('#menu'),o=!!e.target.closest('#menu')&&$('#nav').hidden;$('#nav').hidden=!o;m.setAttribute('aria-expanded',o)});
-document.addEventListener('keydown',e=>{if(e.key=='Escape'&&cur)close();if(e.key=='Enter'&&e.target.matches('b[data-a]'))act(e.target.dataset.a)});
-
-function fail(){canSave=false;render();alertBar('Storage unavailable: changes will not be saved')}
-try{const r=indexedDB.open('dsa-map',1);r.onupgradeneeded=()=>r.result.createObjectStore('d');r.onerror=fail;
- r.onsuccess=()=>{idb=r.result;const g=idb.transaction('d').objectStore('d').get('state');g.onsuccess=()=>{if(g.result)S=g.result;render()};g.onerror=fail}}catch{fail()}
-(async()=>{try{dl=await window.claude?.use('downloads');if(dl&&view=='Backup')render()}catch{}})();
-</script></body></html>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
