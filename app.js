@@ -1,27 +1,10 @@
 (() => {
   'use strict';
 
-  const TAX = `Arrays:Prefix Sum,Sliding Window,Kadane's / Subarray,Binary Search
-String:Two Pointers,Pattern Matching (KMP),Anagram / Frequency Count,Palindromes
-Hashing:Hash Map,Frequency Map,Count Distinct Elements,Group Anagrams,Two Sum
-Stack:Monotonic Stack,Balanced Parentheses,Next Greater / Smaller,Min Stack
-Queue / Deque:Sliding Window Maximum,First Negative in Window,Deque Optimization,Design Queue
-Linked List:Pointer Techniques,Pointer Techniques › Fast-Slow,Pointer Techniques › Cycle Detection,Reversal,Merge Lists
-Trees:Binary Tree Traversal,Binary Search Tree,Lowest Common Ancestor,Tree Construction
-Recursion:Backtracking,Divide & Conquer,Tree / Graph Recursion,Memoization
-Heap:Priority Queue,Top K Elements,Heapify / Heap Sort
-Graphs:BFS,DFS,Shortest Path (Dijkstra),Topological Sort
-Trie:Insert / Search,Prefix Problems,Word Break
-Dynamic Programming:1D DP,2D DP,Knapsack DP,DP on Trees
-Greedy:Activity Selection,Interval Scheduling,Huffman Coding
-Bit Manipulation:Basic Operations,Counting Set Bits,XOR Tricks
-Advanced Patterns:Two Pointers,Meet in the Middle,Sweep Line
-Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l => {
-    const [n, p] = l.split(':');
-    return { n, p: p.split(',') };
-  });
-
-  const COL = '#E98270 #f2c66d #9bd69b #6fd3d0 #7cb8f7 #a7a4f5 #d39bea #f29ac0 #ff9f68 #cfe07a #70d6a8 #68c5ee #8fa8ff #c58ff0 #f585a5 #e5b48c'.split(' ');
+  // Static, public-safe taxonomy (no personal data; loaded from taxonomy.js)
+  const PUBLIC_TAX = window.DSA_PUBLIC_TAXONOMY || { topics: [], colors: [] };
+  const TAX = PUBLIC_TAX.topics;
+  const COL = PUBLIC_TAX.colors;
   const ST = ['Not Started', 'Attempted', 'Solved', 'Revision Needed'];
   const DIFFS = ['Easy', 'Medium', 'Hard'];
   const MARK = {
@@ -56,10 +39,14 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
 
   // Supabase client (public URL + anon/publishable key only; protected by RLS)
   let sb = null;
+  let configReady = false;
   let ownerUser = null;
   let isVerifiedOwner = false;
+  let mode = 'public'; // 'public' | 'owner'
   let authBootInFlight = null;
   let authMode = 'login'; // 'login' | 'forgot' | 'recovery'
+
+  const isOwnerSession = () => mode === 'owner' && isVerifiedOwner === true;
 
   // App state (always empty when unauthenticated)
   let S = { q: [], custom: {} };
@@ -113,13 +100,15 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   function tally() {
     const el = $('#today');
     if (!el) return;
-    if (!isVerifiedOwner) {
+    if (!isOwnerSession()) {
+      el.hidden = true;
       el.style.display = 'none';
       el.textContent = '';
       return;
     }
     const n = S.q.filter(q => q.solved === day()).length;
     el.textContent = `Today ${n}/4`;
+    el.hidden = false;
     el.style.display = 'inline';
   }
 
@@ -131,6 +120,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
     inFlightSaves = 0;
     ownerUser = null;
     isVerifiedOwner = false;
+    mode = 'public';
     S = { q: [], custom: {} };
     open = new Set();
     sel = '';
@@ -157,14 +147,67 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
     tally();
   }
 
+  function updateModeChrome() {
+    const owner = isOwnerSession();
+    const previewBadge = $('#preview-badge');
+    const loginBtn = $('#owner-login-btn');
+    const syncEl = $('#sync');
+    const todayEl = $('#today');
+    const menuEl = $('#menu');
+    const navEl = $('#nav');
+
+    if (previewBadge) previewBadge.hidden = owner;
+    if (loginBtn) loginBtn.hidden = owner;
+    if (syncEl) syncEl.hidden = !owner;
+    if (todayEl) todayEl.hidden = !owner;
+    if (menuEl) menuEl.hidden = !owner;
+    if (!owner && navEl) {
+      navEl.innerHTML = '';
+      navEl.hidden = true;
+      menuEl?.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   function showApp() {
     $('#auth-screen').hidden = true;
     $('#app').hidden = false;
+    updateModeChrome();
   }
 
   function showAuthScreen() {
-    $('#app').hidden = true;
+    $('#app').hidden = false;
     $('#auth-screen').hidden = false;
+    const closeBtn = $('#auth-close');
+    if (closeBtn) closeBtn.hidden = isOwnerSession();
+  }
+
+  function closeLoginOverlay() {
+    if (isOwnerSession()) return;
+    $('#auth-screen').hidden = true;
+    if (window.location.hash === '#login') {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }
+
+  function openLoginOverlay(message = '', kind = 'err') {
+    if (isOwnerSession()) return;
+    if (!configReady) {
+      renderConfigMissing();
+      return;
+    }
+    authMode = authMode === 'recovery' ? 'recovery' : 'login';
+    renderAuthForm(message, kind);
+    setTimeout(() => $('#auth-email')?.focus(), 40);
+  }
+
+  function enterPublicPreview() {
+    mode = 'public';
+    isVerifiedOwner = false;
+    ownerUser = null;
+    S = { q: [], custom: {} };
+    view = 'Map';
+    updateModeChrome();
+    renderPublicMap();
   }
 
   // --------------------------------------------------------------------------
@@ -317,6 +360,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
         if (error || allowed !== true) {
           await sb.auth.signOut({ scope: 'local' });
           clearPrivateState();
+          enterPublicPreview();
           authMode = 'login';
           renderAuthForm('Access denied. This private tracker is restricted to the authorized owner account.', 'err');
           return;
@@ -324,13 +368,21 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
 
         ownerUser = user;
         isVerifiedOwner = true;
+        mode = 'owner';
+        open = new Set();
+        sel = '';
+        view = innerWidth < 700 ? 'List' : 'Map';
         showApp();
         setSync('Loading…');
         await loadState();
         checkLegacyLocalData();
+        if (window.location.hash === '#login') {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
         render();
       } catch {
         clearPrivateState();
+        enterPublicPreview();
         authMode = 'login';
         renderAuthForm('Could not verify access right now. Please try signing in again.', 'err');
       } finally {
@@ -352,8 +404,9 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
       // Still clear local state
     }
     clearPrivateState();
+    enterPublicPreview();
     authMode = 'login';
-    renderAuthForm('You have been signed out.', 'ok');
+    $('#auth-screen').hidden = true;
   }
 
   // --------------------------------------------------------------------------
@@ -414,7 +467,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   async function loadState() {
-    if (!isVerifiedOwner || !sb) return;
+    if (!isOwnerSession() || !sb) return;
     const [qRes, pRes] = await Promise.all([
       sb.from('questions').select('*').order('created_at', { ascending: true }),
       sb.from('custom_patterns').select('topic, name').order('created_at', { ascending: true })
@@ -438,7 +491,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   function queueSave(q) {
-    if (!isVerifiedOwner || !sb || !q) return;
+    if (!isOwnerSession() || !sb || !q) return;
     dirtyIds.add(q.id);
     setSync('Saving…');
     if (saveTimers.has(q.id)) clearTimeout(saveTimers.get(q.id));
@@ -449,7 +502,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   async function persistQuestion(q) {
-    if (!isVerifiedOwner || !sb || !q) return true;
+    if (!isOwnerSession() || !sb || !q) return true;
     if (!Array.isArray(q.links) || q.links.length === 0) return false;
     inFlightSaves++;
     try {
@@ -496,6 +549,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   async function deleteQuestionFromCloud(id) {
+    if (!isOwnerSession() || !sb) return false;
     if (saveTimers.has(id)) {
       clearTimeout(saveTimers.get(id));
       saveTimers.delete(id);
@@ -514,6 +568,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   async function addCustomPatternToCloud(topic, name) {
+    if (!isOwnerSession() || !sb) return { ok: false, msg: 'Owner sign-in required.' };
     const clean = name.trim().replace(/[,|]/g, ' ').slice(0, 160);
     if (!clean) return { ok: false, msg: 'Enter a pattern name.' };
     const i = TAX.findIndex(t => t.n === topic);
@@ -567,6 +622,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   async function mergeAndPersistBackup(d) {
+    if (!isOwnerSession() || !sb) throw new Error('Owner sign-in required');
     if (!d || !Array.isArray(d.q)) throw new Error('Invalid backup');
     const toUpsert = [];
     for (const raw of d.q) {
@@ -621,7 +677,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
 
   // Strictly read-only peek at legacy browser IndexedDB ONLY after owner login
   async function readLegacyIndexedDb() {
-    if (!isVerifiedOwner || !('indexedDB' in window)) return null;
+    if (!isOwnerSession() || !('indexedDB' in window)) return null;
     try {
       if (indexedDB.databases) {
         const list = await indexedDB.databases();
@@ -686,9 +742,41 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   // --------------------------------------------------------------------------
-  // Mindmap & Views (all existing functionality preserved)
+  // Mindmap & Views (Public Read-Only Taxonomy vs. Private Owner Workspace)
   // --------------------------------------------------------------------------
+  const publicNodeIds = new Set();
+  TAX.forEach((t, i) => {
+    publicNodeIds.add('t' + i);
+    t.p.forEach(p => publicNodeIds.add(key(i, p)));
+  });
+
+  function isValidPublicNodeId(id) {
+    return publicNodeIds.has(id);
+  }
+
+  function publicTree() {
+    const node = (id, label, color, kids, a, extra) => ({ id, label, color, kids, a, ...extra });
+    return TAX.map((t, i) => {
+      const id = 't' + i;
+      const c = COL[i];
+      const pn = p => {
+        const k = key(i, p);
+        const subs = t.p.filter(z => z.startsWith(p + ' › ')).map(pn);
+        return node(k, p.split(' › ').pop(), c, subs, 'o:' + k);
+      };
+      return node(
+        id,
+        t.n,
+        c,
+        open.has(id) ? t.p.filter(p => !p.includes(' › ')).map(pn) : [],
+        'o:' + id,
+        { top: 1 }
+      );
+    });
+  }
+
   function tree() {
+    if (!isOwnerSession()) return publicTree();
     const node = (id, label, color, kids, a, extra) => ({ id, label, color, kids, a, ...extra });
     return TAX.map((t, i) => {
       const x = stat(inT(i));
@@ -710,6 +798,18 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
       };
       return node(id, `${t.n}  ${x.n}`, c, open.has(id) ? pats(i).filter(p => !p.includes(' › ')).map(pn) : [], 'o:' + id, { top: 1 });
     });
+  }
+
+  function renderPublicMap() {
+    const m = $('#main');
+    if (!m) return;
+    if (!$('#map')) {
+      m.innerHTML = `<svg id="map" aria-label="DSA mindmap (read-only preview)"><g id="vp"></g></svg><div class="tools"><button data-z="1.25" aria-label="Zoom in">+</button><button data-z=".8" aria-label="Zoom out">&minus;</button><button data-z="fit">Fit</button><button data-z="fold">Collapse all</button></div><div class="info" hidden></div>`;
+      T.k ||= 1;
+      wire();
+    }
+    drawMap();
+    fit();
   }
 
   function drawMap() {
@@ -750,6 +850,34 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   function info() {
     const el = $('.info');
     if (!el) return;
+    if (!isOwnerSession()) {
+      if (!sel || !isValidPublicNodeId(sel)) {
+        el.hidden = true;
+        return;
+      }
+      let title = '';
+      let detail = 'Read-only preview';
+      if (sel[0] === 't' && !sel.includes('|')) {
+        const topic = TAX[+sel.slice(1)];
+        if (!topic) { el.hidden = true; return; }
+        const count = topic.p.filter(p => !p.includes(' › ')).length;
+        title = topic.n;
+        detail = `${count} patterns · Read-only preview`;
+      } else {
+        const [topicName, patName] = sel.split('|');
+        const topic = TAX.find(t => t.n === topicName);
+        if (!topic) { el.hidden = true; return; }
+        const subCount = topic.p.filter(z => z.startsWith(patName + ' › ')).length;
+        title = `${topicName} › ${patName}`;
+        detail = subCount
+          ? `${subCount} sub-patterns · Read-only preview`
+          : 'Read-only preview · Owner login required for questions & notes';
+      }
+      el.hidden = false;
+      el.innerHTML = `<b>${E(title)}</b><small class="info-sub">${E(detail)}</small>`;
+      return;
+    }
+
     let a = S.q;
     let n = 'All questions';
     if (sel[0] === 't' && !sel.includes('|')) {
@@ -846,10 +974,19 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   function act(a) {
-    if (!isVerifiedOwner) return;
     const i = a.indexOf(':');
     const t = a.slice(0, i);
     const v = a.slice(i + 1);
+
+    // Public preview allows ONLY expanding/collapsing static taxonomy branches.
+    if (!isOwnerSession()) {
+      if (t !== 'o' || !isValidPublicNodeId(v)) return;
+      sel = v;
+      open.has(v) ? open.delete(v) : open.add(v);
+      drawMap();
+      return;
+    }
+
     if (t === 'q') return edit(v);
     if (t === 'add') {
       const q = {
@@ -942,7 +1079,11 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   function render() {
-    if (!isVerifiedOwner) return;
+    if (!isOwnerSession()) {
+      renderPublicMap();
+      return;
+    }
+    updateModeChrome();
     renderNav();
     tally();
     const m = $('#main');
@@ -1028,7 +1169,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   }
 
   function edit(id) {
-    if (!isVerifiedOwner) return;
+    if (!isOwnerSession()) return;
     const found = S.q.find(q => q.id === id);
     if (!found) return;
     if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
@@ -1166,7 +1307,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   // Global Event Handlers
   // --------------------------------------------------------------------------
   document.addEventListener('input', e => {
-    if (!isVerifiedOwner) return;
+    if (!isOwnerSession()) return;
     const el = e.target;
     const k = el.dataset.k;
     if (el.dataset.f) {
@@ -1227,7 +1368,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   document.addEventListener('focusout', e => {
-    if (!isVerifiedOwner || !cur) return;
+    if (!isOwnerSession() || !cur) return;
     if (e.target.id === 'qm-url' && isHttpUrl(cur.url)) {
       // Wait one tick so clicks on the Open/Remove buttons fire before swapping DOM
       setTimeout(() => {
@@ -1242,7 +1383,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   document.addEventListener('change', async e => {
-    if (!isVerifiedOwner || e.target.id !== 'imp') return;
+    if (!isOwnerSession() || e.target.id !== 'imp') return;
     const file = e.target.files?.[0];
     if (!file) return;
     const msg = $('#msg');
@@ -1258,12 +1399,33 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   document.addEventListener('click', async e => {
-    if (!isVerifiedOwner) return;
+    // Discreet public-preview controls (Owner Login & closing login overlay)
+    if (e.target.closest('#owner-login-btn')) {
+      openLoginOverlay();
+      return;
+    }
+    if (e.target.closest('#auth-close') || e.target.id === 'auth-screen') {
+      closeLoginOverlay();
+      return;
+    }
+
+    // Mindmap zoom / fit / collapse controls work in BOTH public preview and owner mode
+    const mapTool = e.target.closest('[data-z]');
+    if (mapTool && !mapTool.closest('#map')) {
+      const z = mapTool.dataset.z;
+      if (z === 'fit') fit();
+      else if (z === 'fold') { open.clear(); sel = ''; drawMap(); fit(); }
+      else zoom(+z);
+      return;
+    }
+
+    // Everything below requires a server-verified owner session
+    if (!isOwnerSession()) return;
     if (e.target.id === 'q-modal-backdrop') {
       await closeModal();
       return;
     }
-    const b = e.target.closest('[data-v],[data-a],[data-z],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear]');
+    const b = e.target.closest('[data-v],[data-a],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear]');
     if (!b || b.closest('#map')) return;
     const d = b.dataset;
     if (d.logout) {
@@ -1279,10 +1441,6 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
       render();
     } else if (d.a) {
       act(d.a);
-    } else if (d.z) {
-      if (d.z === 'fit') fit();
-      else if (d.z === 'fold') { open.clear(); sel = ''; drawMap(); fit(); }
-      else zoom(+d.z);
     } else if (d.close) {
       await closeModal();
     } else if (d.urlEdit && cur) {
@@ -1338,7 +1496,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   document.addEventListener('click', e => {
-    if (!isVerifiedOwner) return;
+    if (!isOwnerSession()) return;
     const m = $('#menu');
     const nav = $('#nav');
     if (!m || !nav) return;
@@ -1348,7 +1506,11 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   document.addEventListener('keydown', e => {
-    if (!isVerifiedOwner) return;
+    if (e.key === 'Escape' && !isOwnerSession() && !$('#auth-screen').hidden) {
+      closeLoginOverlay();
+      return;
+    }
+    if (!isOwnerSession()) return;
     if (e.key === 'Escape' && cur) {
       closeModal();
       return;
@@ -1364,7 +1526,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   window.addEventListener('beforeunload', e => {
-    if (isVerifiedOwner && (dirtyIds.size > 0 || saveTimers.size > 0)) {
+    if (isOwnerSession() && (dirtyIds.size > 0 || saveTimers.size > 0)) {
       flushAllSaves();
       e.preventDefault();
       e.returnValue = '';
@@ -1372,23 +1534,28 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
   });
 
   // --------------------------------------------------------------------------
-  // Bootstrap Auth
+  // Bootstrap: Public Read-Only Preview by Default + Silent Owner Session Check
   // --------------------------------------------------------------------------
   async function init() {
+    // 1. Immediately render the public read-only taxonomy mindmap (zero private data).
+    enterPublicPreview();
+
     const cfg = window.DSA_CONFIG || {};
     const url = String(cfg.SUPABASE_URL || '').trim();
     const anonKey = String(cfg.SUPABASE_ANON_KEY || '').trim();
-    if (!url || !anonKey || url.includes('YOUR-PROJECT-REF') || anonKey.includes('YOUR-PUBLIC-ANON')) {
-      renderConfigMissing();
+    const hasConfig = !!(url && anonKey && !url.includes('YOUR-PROJECT-REF') && !anonKey.includes('YOUR-PUBLIC-ANON'));
+
+    const isRecoveryUrl =
+      /(?:[?#&])type=recovery(?:&|$)/.test(window.location.hash + window.location.search);
+    const wantsLogin = window.location.hash === '#login';
+
+    if (!hasConfig || !window.supabase?.createClient) {
+      configReady = false;
+      if (wantsLogin) renderConfigMissing();
       return;
     }
 
-    if (!window.supabase?.createClient) {
-      showAuthScreen();
-      $('#auth-body').innerHTML = `<div class="auth-msg err">Could not load authentication library. Check your internet connection and reload.</div>`;
-      return;
-    }
-
+    configReady = true;
     sb = window.supabase.createClient(url, anonKey, {
       auth: {
         persistSession: true,
@@ -1396,9 +1563,6 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
         detectSessionInUrl: true
       }
     });
-
-    const isRecoveryUrl =
-      /(?:[?#&])type=recovery(?:&|$)/.test(window.location.hash + window.location.search);
 
     if (isRecoveryUrl) {
       authMode = 'recovery';
@@ -1408,31 +1572,36 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`.split('\n').map(l =
     sb.auth.onAuthStateChange(event => {
       if (event === 'PASSWORD_RECOVERY') {
         clearPrivateState();
+        enterPublicPreview();
         authMode = 'recovery';
         renderAuthForm('Enter your new password below.', 'info');
-      } else if (event === 'SIGNED_OUT') {
+      } else if (event === 'SIGNED_OUT' && isOwnerSession()) {
         clearPrivateState();
+        enterPublicPreview();
         authMode = 'login';
-        renderAuthForm();
+        $('#auth-screen').hidden = true;
       }
     });
 
     if (isRecoveryUrl) return;
 
+    // 2. Only validate with Supabase if a session token already exists locally.
+    //    Anonymous visitors trigger ZERO Supabase API requests.
     try {
+      const { data: sessionData } = await sb.auth.getSession();
+      if (!sessionData?.session) {
+        if (wantsLogin) openLoginOverlay();
+        return;
+      }
       const { data, error } = await sb.auth.getUser();
       if (authMode === 'recovery') return;
       if (error || !data?.user) {
-        clearPrivateState();
-        authMode = 'login';
-        renderAuthForm();
+        if (wantsLogin) openLoginOverlay();
         return;
       }
       await verifyAndBoot(data.user);
     } catch {
-      clearPrivateState();
-      authMode = 'login';
-      renderAuthForm('Unable to verify session. Please sign in again.', 'err');
+      if (wantsLogin) openLoginOverlay('Unable to verify session. Please sign in again.', 'err');
     }
   }
 

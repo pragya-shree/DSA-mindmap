@@ -10,12 +10,13 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <!-- Auth Gate (shown by default; zero personal data is loaded until owner auth succeeds) -->
-  <section id="auth-screen" class="auth-screen" aria-label="Owner login">
+  <!-- Owner Login Overlay (hidden by default; opens discreetly from public preview or #login) -->
+  <section id="auth-screen" class="auth-screen auth-overlay" aria-label="Owner login" hidden>
     <div class="auth-card">
+      <button type="button" id="auth-close" class="auth-close" aria-label="Close login">&times;</button>
       <h1 class="auth-brand">DSA patterns</h1>
       <div class="auth-lock-wrap">
-        <span class="auth-lock" aria-hidden="true">&#128274; Private owner-only tracker</span>
+        <span class="auth-lock" aria-hidden="true">&#128274; Private owner workspace</span>
       </div>
       <div id="auth-body">
         <div class="auth-loading">
@@ -26,13 +27,15 @@
     </div>
   </section>
 
-  <!-- Protected Application Shell (hidden until server verifies owner identity) -->
-  <div id="app" hidden>
+  <!-- Application Shell (shows public read-only taxonomy preview by default; private owner tools appear only after server-verified login) -->
+  <div id="app">
     <header>
       <div class="brand">DSA patterns</div>
-      <span id="sync" role="status" aria-live="polite"></span>
-      <span id="today"></span>
-      <button id="menu" aria-label="Menu" aria-expanded="false">&#9776;</button>
+      <span id="preview-badge" class="preview-badge" hidden>Read-only preview</span>
+      <button type="button" id="owner-login-btn" class="owner-login-btn" hidden>Owner Login</button>
+      <span id="sync" role="status" aria-live="polite" hidden></span>
+      <span id="today" hidden></span>
+      <button id="menu" aria-label="Menu" aria-expanded="false" hidden>&#9776;</button>
       <nav id="nav" hidden></nav>
     </header>
     <main id="main"></main>
@@ -42,6 +45,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./taxonomy.js"></script>
   <script src="./config.js"></script>
   <script src="./app.js"></script>
 </body>
