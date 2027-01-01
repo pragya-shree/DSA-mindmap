@@ -3,6 +3,6 @@
 //   Supabase Dashboard -> Project Settings -> API
 // NEVER paste your service_role / secret key here.
 window.DSA_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: ''
+  SUPABASE_URL: 'https://bjogygstmerbmwfaymrr.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_YgqAIh4zHalCydkXmhAq9w_pVtdDhR9'
 };
