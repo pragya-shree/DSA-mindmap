@@ -7,7 +7,7 @@
 (() => {
   'use strict';
 
-  const RAW_TAXONOMY = `Arrays:Prefix Sum,Sliding Window,Kadane's / Subarray,Binary Search
+  const RAW_TAXONOMY = `Arrays:Prefix Sum,Sliding Window,Kadane's / Subarray,Binary Search,Two Pointers,Hashing
 String:Two Pointers,Pattern Matching (KMP),Anagram / Frequency Count,Palindromes
 Hashing:Hash Map,Frequency Map,Count Distinct Elements,Group Anagrams,Two Sum
 Stack:Monotonic Stack,Balanced Parentheses,Next Greater / Smaller,Min Stack

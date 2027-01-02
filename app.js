@@ -67,7 +67,7 @@
   const unsavedNew = new Set();
   let inFlightSaves = 0;
 
-  const pats = i => [...TAX[i].p, ...(S.custom[TAX[i].n] || [])];
+  const pats = i => [...new Set([...TAX[i].p, ...(S.custom[TAX[i].n] || [])])];
   const key = (i, p) => TAX[i].n + '|' + p;
   const inT = i => S.q.filter(q => q.links.some(l => l.startsWith(TAX[i].n + '|')));
   const inP = k => S.q.filter(q => q.links.some(l => l === k || l.startsWith(k + ' › ')));
