@@ -84,6 +84,51 @@
   let linkEditing = false;
   let closeTimer = null;
 
+  // Voice explanations state (owner-only, private storage; never persisted to localStorage)
+  const VOICE_BUCKET = 'voice-notes';
+  const MAX_AUDIO_BYTES = 26214400; // 25 MB
+  const AUDIO_MIME_CANDIDATES = [
+    ['audio/webm;codecs=opus', 'audio/webm', 'webm'],
+    ['audio/webm', 'audio/webm', 'webm'],
+    ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'm4a'],
+    ['audio/mp4', 'audio/mp4', 'm4a'],
+    ['audio/ogg;codecs=opus', 'audio/ogg', 'ogg']
+  ];
+  const AUDIO_EXT_MAP = {
+    'audio/webm': 'webm',
+    'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+    'audio/wav': 'wav',
+    'audio/aac': 'aac'
+  };
+  const recordingsByQ = new Map();
+  const voiceLoadingQs = new Set();
+  const voiceLoadErrors = new Map();
+  const voiceObjectUrls = new Map();
+  const voiceAudioLoading = new Set();
+  const voiceAudioErrors = new Map();
+  let activeVoicePlayId = null;
+  let voiceRec = {
+    phase: 'idle', // 'idle' | 'requesting' | 'recording' | 'paused' | 'saving' | 'error'
+    questionId: null,
+    replaceId: null,
+    label: '',
+    mediaRecorder: null,
+    stream: null,
+    chunks: [],
+    mimeType: 'audio/webm',
+    ext: 'webm',
+    elapsedMs: 0,
+    segmentStartMs: 0,
+    timerId: null,
+    cancelRequested: false,
+    statusMsg: '',
+    statusKind: '',
+    pendingUpload: null
+  };
+
   function setSync(text, kind = '') {
     const el = $('#sync');
     if (el) {
@@ -113,6 +158,14 @@
   }
 
   function clearPrivateState() {
+    resetVoiceRecorderState(true);
+    revokeAllVoiceUrls();
+    recordingsByQ.clear();
+    voiceLoadingQs.clear();
+    voiceLoadErrors.clear();
+    voiceAudioLoading.clear();
+    voiceAudioErrors.clear();
+    activeVoicePlayId = null;
     for (const timer of saveTimers.values()) clearTimeout(timer);
     saveTimers.clear();
     dirtyIds.clear();
@@ -1168,6 +1221,746 @@
       ${invalidHint}`;
   }
 
+  // --------------------------------------------------------------------------
+  // Voice Explanations (MediaRecorder + Private Supabase Storage + RLS)
+  // --------------------------------------------------------------------------
+  const isVoiceSupported = () =>
+    typeof navigator !== 'undefined' &&
+    !!navigator.mediaDevices &&
+    typeof navigator.mediaDevices.getUserMedia === 'function' &&
+    typeof window.MediaRecorder !== 'undefined';
+
+  function formatDuration(totalSeconds) {
+    const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(sec).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function formatRecDate(iso) {
+    const d = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function normalizeAudioMime(raw) {
+    const base = String(raw || '').split(';')[0].trim().toLowerCase();
+    if (AUDIO_EXT_MAP[base]) {
+      return { uploadMime: base, ext: AUDIO_EXT_MAP[base] };
+    }
+    if (base.includes('mp4') || base.includes('m4a')) return { uploadMime: 'audio/mp4', ext: 'm4a' };
+    if (base.includes('ogg')) return { uploadMime: 'audio/ogg', ext: 'ogg' };
+    if (base.includes('mpeg') || base.includes('mp3')) return { uploadMime: 'audio/mpeg', ext: 'mp3' };
+    if (base.includes('wav')) return { uploadMime: 'audio/wav', ext: 'wav' };
+    if (base.includes('aac')) return { uploadMime: 'audio/aac', ext: 'aac' };
+    return { uploadMime: 'audio/webm', ext: 'webm' };
+  }
+
+  function pickAudioMime() {
+    if (typeof window.MediaRecorder?.isTypeSupported === 'function') {
+      for (const [recorderMime, uploadMime, ext] of AUDIO_MIME_CANDIDATES) {
+        try {
+          if (window.MediaRecorder.isTypeSupported(recorderMime)) {
+            return { recorderMime, uploadMime, ext };
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+    return { recorderMime: '', uploadMime: 'audio/webm', ext: 'webm' };
+  }
+
+  function getMicErrorMessage(err) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Microphone permission denied. Allow mic access in your browser settings and try again.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'No microphone detected. Connect a microphone and try again.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Microphone is busy in another app. Close it and try again.';
+    }
+    if (name === 'SecurityError') {
+      return 'Microphone requires HTTPS or localhost.';
+    }
+    return 'Could not start microphone recording.';
+  }
+
+  function isMissingVoiceTableError(err) {
+    const code = err?.code || '';
+    return code === '42P01' || code === 'PGRST205';
+  }
+
+  function voiceElapsedMs() {
+    const active = voiceRec.phase === 'recording' && voiceRec.segmentStartMs
+      ? Date.now() - voiceRec.segmentStartMs
+      : 0;
+    return voiceRec.elapsedMs + active;
+  }
+
+  function stopVoiceTimer() {
+    if (voiceRec.timerId) {
+      clearInterval(voiceRec.timerId);
+      voiceRec.timerId = null;
+    }
+  }
+
+  function updateVoiceTimerDom() {
+    const el = $('#qm-voice-timer');
+    if (el) el.textContent = formatDuration(Math.floor(voiceElapsedMs() / 1000));
+  }
+
+  function stopMediaTracks(stream) {
+    if (!stream) return;
+    try {
+      stream.getTracks().forEach(t => t.stop());
+    } catch {
+      // Ignore track stop errors
+    }
+  }
+
+  function revokeVoiceUrl(recId) {
+    const url = voiceObjectUrls.get(recId);
+    if (url) {
+      URL.revokeObjectURL(url);
+      voiceObjectUrls.delete(recId);
+    }
+  }
+
+  function revokeAllVoiceUrls() {
+    for (const url of voiceObjectUrls.values()) {
+      URL.revokeObjectURL(url);
+    }
+    voiceObjectUrls.clear();
+  }
+
+  function resetVoiceRecorderState(clearPending = true) {
+    stopVoiceTimer();
+    const mr = voiceRec.mediaRecorder;
+    if (mr) {
+      voiceRec.cancelRequested = true;
+      mr.onstop = null;
+      mr.ondataavailable = null;
+      mr.onerror = null;
+      try {
+        if (mr.state !== 'inactive') mr.stop();
+      } catch {
+        // Ignore stop errors during cleanup
+      }
+    }
+    stopMediaTracks(voiceRec.stream);
+    voiceRec = {
+      phase: 'idle',
+      questionId: null,
+      replaceId: null,
+      label: '',
+      mediaRecorder: null,
+      stream: null,
+      chunks: [],
+      mimeType: 'audio/webm',
+      ext: 'webm',
+      elapsedMs: 0,
+      segmentStartMs: 0,
+      timerId: null,
+      cancelRequested: false,
+      statusMsg: '',
+      statusKind: '',
+      pendingUpload: clearPending ? null : voiceRec.pendingUpload
+    };
+  }
+
+  async function loadRecordingsForQuestion(questionId) {
+    if (!isOwnerSession() || !sb || !questionId || unsavedNew.has(questionId)) return;
+    if (voiceLoadingQs.has(questionId)) return;
+    voiceLoadingQs.add(questionId);
+    voiceLoadErrors.delete(questionId);
+    renderVoiceSection();
+
+    try {
+      const { data, error } = await sb
+        .from('question_recordings')
+        .select('id, question_id, label, storage_path, mime_type, duration_seconds, size_bytes, recorded_at, updated_at')
+        .eq('question_id', questionId)
+        .order('recorded_at', { ascending: false });
+
+      if (error) {
+        if (isMissingVoiceTableError(error)) {
+          voiceLoadErrors.set(questionId, 'Voice storage is not set up yet. Run supabase/voice_notes.sql in Supabase SQL Editor.');
+        } else {
+          voiceLoadErrors.set(questionId, 'Could not load voice explanations.');
+        }
+        return;
+      }
+      recordingsByQ.set(questionId, Array.isArray(data) ? data : []);
+    } catch {
+      voiceLoadErrors.set(questionId, 'Could not reach Supabase to load recordings.');
+    } finally {
+      voiceLoadingQs.delete(questionId);
+      if (cur?.id === questionId) renderVoiceSection();
+    }
+  }
+
+  function renderVoiceSection() {
+    if (!cur) return;
+    const qId = cur.id;
+    const list = recordingsByQ.get(qId) || [];
+    const loading = voiceLoadingQs.has(qId);
+    const loadErr = voiceLoadErrors.get(qId) || '';
+    const countEl = $('#qm-voice-count');
+    const dotEl = $('#qm-voice-dot');
+    const body = $('#qm-voice-body');
+
+    if (countEl) {
+      countEl.textContent = String(list.length);
+      countEl.hidden = list.length === 0;
+    }
+    if (dotEl) {
+      dotEl.hidden = list.length === 0;
+    }
+    if (!body) return;
+
+    const replacingRec = voiceRec.replaceId ? list.find(r => r.id === voiceRec.replaceId) : null;
+    const isBusy = voiceRec.questionId === qId || !voiceRec.questionId;
+    const phase = isBusy ? voiceRec.phase : 'idle';
+    const supported = isVoiceSupported();
+
+    let controlsHtml = '';
+    if (!supported) {
+      controlsHtml = `<div class="qm-voice-msg err">Voice recording is not supported in this browser.</div>`;
+    } else if (phase === 'recording' || phase === 'paused') {
+      const label = phase === 'recording' ? 'Recording' : 'Paused';
+      controlsHtml = `
+        <div class="qm-voice-bar is-active">
+          <span class="qm-rec-indicator ${phase === 'recording' ? 'is-live' : ''}" aria-hidden="true"></span>
+          <span class="qm-voice-state">${label}</span>
+          <span id="qm-voice-timer" class="qm-voice-timer">${formatDuration(Math.floor(voiceElapsedMs() / 1000))}</span>
+          <div class="qm-voice-bar-actions">
+            ${phase === 'recording'
+              ? '<button type="button" class="qm-vbtn" data-vrec-pause="1">Pause</button>'
+              : '<button type="button" class="qm-vbtn" data-vrec-resume="1">Resume</button>'}
+            <button type="button" class="qm-vbtn pri" data-vrec-stop="1">Stop &amp; save</button>
+            <button type="button" class="qm-vbtn ghost" data-vrec-cancel="1">Cancel</button>
+          </div>
+        </div>`;
+    } else if (phase === 'requesting') {
+      controlsHtml = `
+        <div class="qm-voice-bar">
+          <span class="qm-voice-state">Requesting microphone&hellip;</span>
+          <button type="button" class="qm-vbtn ghost" data-vrec-cancel="1">Cancel</button>
+        </div>`;
+    } else if (phase === 'saving') {
+      controlsHtml = `
+        <div class="qm-voice-bar">
+          <span class="qm-voice-state">Saving recording&hellip;</span>
+        </div>`;
+    } else if (phase === 'error' && voiceRec.pendingUpload) {
+      controlsHtml = `
+        <div class="qm-voice-bar is-error">
+          <span class="qm-voice-state">Unsaved recording ready</span>
+          <div class="qm-voice-bar-actions">
+            <button type="button" class="qm-vbtn pri" data-vrec-retry="1">Retry save</button>
+            <button type="button" class="qm-vbtn ghost" data-vrec-discard="1">Discard</button>
+          </div>
+        </div>`;
+    } else {
+      const replaceBanner = replacingRec
+        ? `<div class="qm-voice-replace-note">Replacing <strong>${E(replacingRec.label || 'recording')}</strong><button type="button" class="qm-vbtn ghost sm" data-vrec-cancel-replace="1">Cancel</button></div>`
+        : '';
+      const placeholder = replacingRec ? 'Updated label (optional)' : 'Label (optional, e.g. First attempt)';
+      const btnText = replacingRec ? '● Record replacement' : '● Record';
+      controlsHtml = `
+        ${replaceBanner}
+        <div class="qm-voice-bar">
+          <input id="qm-voice-label" class="qm-voice-label" type="text" maxlength="120" value="${E(voiceRec.label || '')}" placeholder="${placeholder}" aria-label="Recording label">
+          <button type="button" class="qm-vbtn pri qm-rec-btn" data-vrec-start="1">${btnText}</button>
+        </div>`;
+    }
+
+    const statusHtml = voiceRec.statusMsg
+      ? `<div class="qm-voice-msg ${E(voiceRec.statusKind)}" role="status" aria-live="polite">${E(voiceRec.statusMsg)}</div>`
+      : '';
+    const loadErrHtml = loadErr
+      ? `<div class="qm-voice-msg err" role="alert">${E(loadErr)}</div>`
+      : '';
+
+    let listHtml = '';
+    if (loading && !list.length) {
+      listHtml = `<div class="qm-voice-empty">Loading recordings&hellip;</div>`;
+    } else if (!list.length && !loadErr) {
+      listHtml = `<div class="qm-voice-empty">No voice explanations yet.</div>`;
+    } else if (list.length) {
+      listHtml = `<div class="qm-voice-list">${list.map(rec => {
+        const isActive = activeVoicePlayId === rec.id;
+        const blobUrl = voiceObjectUrls.get(rec.id);
+        const isAudLoading = voiceAudioLoading.has(rec.id);
+        const audErr = voiceAudioErrors.get(rec.id) || '';
+        const dur = formatDuration(rec.duration_seconds);
+        const dt = formatRecDate(rec.recorded_at);
+        const playerHtml = isActive
+          ? (isAudLoading
+              ? `<div class="qm-voice-player-msg">Loading audio&hellip;</div>`
+              : (blobUrl
+                  ? `<audio class="qm-voice-audio" controls preload="metadata" data-rec-audio="${E(rec.id)}" src="${E(blobUrl)}"></audio>`
+                  : (audErr ? `<div class="qm-voice-msg err">${E(audErr)}</div>` : '')))
+          : (audErr ? `<div class="qm-voice-msg err">${E(audErr)}</div>` : '');
+        const disableRowBtns = phase === 'recording' || phase === 'paused' || phase === 'saving' || phase === 'requesting';
+        return `
+          <div class="qm-rec-item ${replacingRec?.id === rec.id ? 'is-replacing' : ''}">
+            <div class="qm-rec-top">
+              <div class="qm-rec-info">
+                <span class="qm-rec-name">${E(rec.label || 'Explanation')}</span>
+                <span class="qm-rec-meta">${E(dur)}${dt ? ` · ${E(dt)}` : ''}</span>
+              </div>
+              <div class="qm-rec-actions">
+                <button type="button" class="qm-vbtn sm ${isActive ? 'on' : ''}" data-vrec-play="${E(rec.id)}">${isActive ? 'Hide' : 'Play'}</button>
+                <button type="button" class="qm-vbtn sm ghost" data-vrec-replace="${E(rec.id)}" ${disableRowBtns ? 'disabled' : ''}>Replace</button>
+                <button type="button" class="qm-vbtn sm danger-soft" data-vrec-del="${E(rec.id)}" ${disableRowBtns ? 'disabled' : ''}>Delete</button>
+              </div>
+            </div>
+            ${playerHtml}
+          </div>`;
+      }).join('')}</div>`;
+    }
+
+    body.innerHTML = `${controlsHtml}${statusHtml}${loadErrHtml}${listHtml}`;
+  }
+
+  async function startVoiceRecording() {
+    if (!isOwnerSession() || !cur || !isVoiceSupported()) return;
+    if (['requesting', 'recording', 'paused', 'saving'].includes(voiceRec.phase)) return;
+    if (voiceRec.pendingUpload) {
+      if (!window.confirm('Discard the unsaved recording and start a new one?')) return;
+      voiceRec.pendingUpload = null;
+    }
+
+    const qId = cur.id;
+    const labelInput = $('#qm-voice-label');
+    const typedLabel = labelInput ? labelInput.value.trim().slice(0, 120) : voiceRec.label;
+    const replaceId = voiceRec.replaceId;
+
+    voiceRec.questionId = qId;
+    voiceRec.label = typedLabel;
+    voiceRec.phase = 'requesting';
+    voiceRec.statusMsg = '';
+    voiceRec.statusKind = '';
+    voiceRec.cancelRequested = false;
+    renderVoiceSection();
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      if (cur?.id === qId) {
+        voiceRec.phase = 'idle';
+        voiceRec.statusMsg = getMicErrorMessage(err);
+        voiceRec.statusKind = 'err';
+        renderVoiceSection();
+      }
+      return;
+    }
+
+    // User closed modal or switched questions while permission dialog was open
+    if (!cur || cur.id !== qId || voiceRec.cancelRequested || !isOwnerSession()) {
+      stopMediaTracks(stream);
+      return;
+    }
+
+    const picked = pickAudioMime();
+    let mr;
+    try {
+      mr = picked.recorderMime
+        ? new MediaRecorder(stream, { mimeType: picked.recorderMime })
+        : new MediaRecorder(stream);
+    } catch {
+      try {
+        mr = new MediaRecorder(stream);
+      } catch (err) {
+        stopMediaTracks(stream);
+        voiceRec.phase = 'idle';
+        voiceRec.statusMsg = getMicErrorMessage(err);
+        voiceRec.statusKind = 'err';
+        renderVoiceSection();
+        return;
+      }
+    }
+
+    const chunks = [];
+    voiceRec.stream = stream;
+    voiceRec.mediaRecorder = mr;
+    voiceRec.chunks = chunks;
+    voiceRec.mimeType = picked.uploadMime;
+    voiceRec.ext = picked.ext;
+    voiceRec.elapsedMs = 0;
+    voiceRec.segmentStartMs = Date.now();
+    voiceRec.phase = 'recording';
+    voiceRec.replaceId = replaceId;
+
+    mr.ondataavailable = ev => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    mr.onerror = () => {
+      stopVoiceTimer();
+      stopMediaTracks(stream);
+      voiceRec.mediaRecorder = null;
+      voiceRec.stream = null;
+      voiceRec.phase = 'idle';
+      voiceRec.statusMsg = 'Recording interrupted. Please try again.';
+      voiceRec.statusKind = 'err';
+      if (cur?.id === qId) renderVoiceSection();
+    };
+
+    mr.onstop = () => {
+      stopVoiceTimer();
+      const totalMs = voiceElapsedMs();
+      const wasCancelled = voiceRec.cancelRequested;
+      const savedReplaceId = voiceRec.replaceId;
+      const savedLabel = voiceRec.label;
+      const rawMime = mr.mimeType || picked.recorderMime || picked.uploadMime;
+      const norm = normalizeAudioMime(rawMime);
+
+      stopMediaTracks(stream);
+      voiceRec.mediaRecorder = null;
+      voiceRec.stream = null;
+      voiceRec.segmentStartMs = 0;
+
+      if (wasCancelled) {
+        voiceRec.phase = 'idle';
+        voiceRec.elapsedMs = 0;
+        voiceRec.cancelRequested = false;
+        voiceRec.replaceId = null;
+        voiceRec.statusMsg = 'Recording cancelled.';
+        voiceRec.statusKind = '';
+        if (cur?.id === qId) renderVoiceSection();
+        return;
+      }
+
+      const blob = new Blob(chunks, { type: norm.uploadMime });
+      const durationSeconds = Math.max(1, Math.round(totalMs / 1000));
+      uploadVoiceRecording({
+        questionId: qId,
+        replaceId: savedReplaceId,
+        blob,
+        mimeType: norm.uploadMime,
+        ext: norm.ext,
+        durationSeconds,
+        label: savedLabel
+      });
+    };
+
+    mr.start(1000);
+    stopVoiceTimer();
+    voiceRec.timerId = setInterval(updateVoiceTimerDom, 250);
+    renderVoiceSection();
+  }
+
+  function pauseVoiceRecording() {
+    const mr = voiceRec.mediaRecorder;
+    if (!mr || mr.state !== 'recording') return;
+    try {
+      mr.pause();
+      if (voiceRec.segmentStartMs) {
+        voiceRec.elapsedMs += Date.now() - voiceRec.segmentStartMs;
+        voiceRec.segmentStartMs = 0;
+      }
+      voiceRec.phase = 'paused';
+      renderVoiceSection();
+    } catch {
+      // Some older mobile browsers do not support pause
+      voiceRec.statusMsg = 'Pause is not supported in this browser.';
+      voiceRec.statusKind = 'warn';
+      renderVoiceSection();
+    }
+  }
+
+  function resumeVoiceRecording() {
+    const mr = voiceRec.mediaRecorder;
+    if (!mr || mr.state !== 'paused') return;
+    try {
+      mr.resume();
+      voiceRec.segmentStartMs = Date.now();
+      voiceRec.phase = 'recording';
+      renderVoiceSection();
+    } catch {
+      voiceRec.statusMsg = 'Could not resume recording.';
+      voiceRec.statusKind = 'err';
+      renderVoiceSection();
+    }
+  }
+
+  function stopAndSaveVoiceRecording() {
+    const mr = voiceRec.mediaRecorder;
+    if (!mr || mr.state === 'inactive') return;
+    if (voiceRec.phase === 'recording' && voiceRec.segmentStartMs) {
+      voiceRec.elapsedMs += Date.now() - voiceRec.segmentStartMs;
+      voiceRec.segmentStartMs = 0;
+    }
+    voiceRec.cancelRequested = false;
+    stopVoiceTimer();
+    voiceRec.phase = 'saving';
+    renderVoiceSection();
+    try {
+      mr.stop();
+    } catch {
+      stopMediaTracks(voiceRec.stream);
+      voiceRec.mediaRecorder = null;
+      voiceRec.stream = null;
+      voiceRec.phase = 'idle';
+      voiceRec.statusMsg = 'Could not finish recording.';
+      voiceRec.statusKind = 'err';
+      renderVoiceSection();
+    }
+  }
+
+  function cancelVoiceRecording() {
+    voiceRec.cancelRequested = true;
+    stopVoiceTimer();
+    const mr = voiceRec.mediaRecorder;
+    if (mr && mr.state !== 'inactive') {
+      try {
+        mr.stop();
+        return;
+      } catch {
+        // Fall through to manual cleanup
+      }
+    }
+    stopMediaTracks(voiceRec.stream);
+    voiceRec.mediaRecorder = null;
+    voiceRec.stream = null;
+    voiceRec.phase = 'idle';
+    voiceRec.replaceId = null;
+    voiceRec.elapsedMs = 0;
+    voiceRec.segmentStartMs = 0;
+    voiceRec.statusMsg = '';
+    voiceRec.statusKind = '';
+    renderVoiceSection();
+  }
+
+  async function uploadVoiceRecording(payload) {
+    if (!isOwnerSession() || !sb || !payload) return;
+    const { questionId, replaceId, blob, mimeType, ext, durationSeconds, label } = payload;
+    const q = S.q.find(item => item.id === questionId);
+    if (!q) return;
+
+    if (!blob || blob.size <= 0) {
+      voiceRec.phase = 'idle';
+      voiceRec.pendingUpload = null;
+      voiceRec.statusMsg = 'Recording was empty. Please try again.';
+      voiceRec.statusKind = 'err';
+      if (cur?.id === questionId) renderVoiceSection();
+      return;
+    }
+    if (blob.size > MAX_AUDIO_BYTES) {
+      voiceRec.phase = 'idle';
+      voiceRec.pendingUpload = null;
+      voiceRec.statusMsg = 'Recording exceeds the 25 MB limit. Try a shorter explanation.';
+      voiceRec.statusKind = 'err';
+      if (cur?.id === questionId) renderVoiceSection();
+      return;
+    }
+
+    voiceRec.phase = 'saving';
+    voiceRec.questionId = questionId;
+    voiceRec.statusMsg = 'Saving recording…';
+    voiceRec.statusKind = '';
+    if (cur?.id === questionId) renderVoiceSection();
+    setSync('Saving audio…');
+
+    let uploadedPath = null;
+    try {
+      // Ensure parent question row exists before storage RLS / foreign key check
+      if (unsavedNew.has(q.id) || dirtyIds.has(q.id)) {
+        if (saveTimers.has(q.id)) {
+          clearTimeout(saveTimers.get(q.id));
+          saveTimers.delete(q.id);
+        }
+        const savedQ = await persistQuestion(q);
+        if (!savedQ) throw new Error('Could not save question first.');
+      }
+
+      const norm = normalizeAudioMime(mimeType);
+      const safeExt = ext || norm.ext;
+      const storagePath = `${ownerUser.id}/${q.id}/${crypto.randomUUID()}.${safeExt}`;
+
+      const { error: upErr } = await sb.storage
+        .from(VOICE_BUCKET)
+        .upload(storagePath, blob, {
+          contentType: norm.uploadMime,
+          upsert: false,
+          cacheControl: '0'
+        });
+      if (upErr) throw upErr;
+      uploadedPath = storagePath;
+
+      const nowIso = new Date().toISOString();
+      const list = recordingsByQ.get(q.id) || [];
+
+      if (replaceId) {
+        const existing = list.find(r => r.id === replaceId);
+        if (!existing) throw new Error('Recording to replace was not found.');
+        const oldPath = existing.storage_path;
+        const nextLabel = (label || existing.label || 'Explanation').trim().slice(0, 120);
+        const { data: updatedRow, error: dbErr } = await sb
+          .from('question_recordings')
+          .update({
+            label: nextLabel,
+            storage_path: storagePath,
+            mime_type: norm.uploadMime,
+            duration_seconds: durationSeconds,
+            size_bytes: blob.size,
+            recorded_at: nowIso
+          })
+          .eq('id', replaceId)
+          .select('id, question_id, label, storage_path, mime_type, duration_seconds, size_bytes, recorded_at, updated_at')
+          .single();
+        if (dbErr) throw dbErr;
+
+        revokeVoiceUrl(replaceId);
+        voiceAudioErrors.delete(replaceId);
+        if (activeVoicePlayId === replaceId) activeVoicePlayId = null;
+        recordingsByQ.set(q.id, list.map(r => (r.id === replaceId ? updatedRow : r)));
+        if (oldPath && oldPath !== storagePath) {
+          sb.storage.from(VOICE_BUCKET).remove([oldPath]).catch(() => {});
+        }
+      } else {
+        const finalLabel = (label || `Explanation ${list.length + 1}`).trim().slice(0, 120);
+        const { data: insertedRow, error: dbErr } = await sb
+          .from('question_recordings')
+          .insert({
+            owner_id: ownerUser.id,
+            question_id: q.id,
+            label: finalLabel,
+            storage_path: storagePath,
+            mime_type: norm.uploadMime,
+            duration_seconds: durationSeconds,
+            size_bytes: blob.size,
+            recorded_at: nowIso
+          })
+          .select('id, question_id, label, storage_path, mime_type, duration_seconds, size_bytes, recorded_at, updated_at')
+          .single();
+        if (dbErr) throw dbErr;
+        recordingsByQ.set(q.id, [insertedRow, ...list]);
+      }
+
+      voiceRec.phase = 'idle';
+      voiceRec.replaceId = null;
+      voiceRec.label = '';
+      voiceRec.pendingUpload = null;
+      voiceRec.elapsedMs = 0;
+      voiceRec.segmentStartMs = 0;
+      voiceRec.statusMsg = replaceId ? 'Recording replaced.' : 'Recording saved.';
+      voiceRec.statusKind = 'ok';
+      setSync('Synced', 'ok');
+      if (cur?.id === questionId) renderVoiceSection();
+    } catch (err) {
+      if (uploadedPath) {
+        sb.storage.from(VOICE_BUCKET).remove([uploadedPath]).catch(() => {});
+      }
+      voiceRec.phase = 'error';
+      voiceRec.pendingUpload = payload;
+      if (isMissingVoiceTableError(err)) {
+        voiceRec.statusMsg = 'Voice storage is not set up yet. Run supabase/voice_notes.sql in Supabase SQL Editor.';
+      } else if (err?.status === 401 || err?.code === 'PGRST301') {
+        voiceRec.statusMsg = 'Session expired. Sign in again to save your recording.';
+      } else {
+        voiceRec.statusMsg = 'Upload failed. Check your connection and retry.';
+      }
+      voiceRec.statusKind = 'err';
+      setSync('Audio save failed', 'err');
+      if (cur?.id === questionId) renderVoiceSection();
+    }
+  }
+
+  async function togglePlayVoiceRecording(recId) {
+    if (!isOwnerSession() || !sb || !cur) return;
+    if (activeVoicePlayId === recId) {
+      activeVoicePlayId = null;
+      renderVoiceSection();
+      return;
+    }
+
+    const list = recordingsByQ.get(cur.id) || [];
+    const rec = list.find(r => r.id === recId);
+    if (!rec) return;
+
+    activeVoicePlayId = recId;
+    voiceAudioErrors.delete(recId);
+
+    if (voiceObjectUrls.has(recId)) {
+      renderVoiceSection();
+      const audioEl = $(`audio[data-rec-audio="${recId}"]`);
+      audioEl?.play().catch(() => {});
+      return;
+    }
+
+    const qId = cur.id;
+    let shouldAutoPlay = false;
+    voiceAudioLoading.add(recId);
+    renderVoiceSection();
+    try {
+      const { data, error } = await sb.storage.from(VOICE_BUCKET).download(rec.storage_path);
+      if (error || !data) throw error || new Error('Empty audio response');
+      if (!isOwnerSession()) return;
+      const typedBlob = data.type ? data : new Blob([data], { type: rec.mime_type || 'audio/webm' });
+      const blobUrl = URL.createObjectURL(typedBlob);
+      voiceObjectUrls.set(recId, blobUrl);
+      shouldAutoPlay = cur?.id === qId && activeVoicePlayId === recId;
+    } catch {
+      voiceAudioErrors.set(recId, 'Could not load audio file.');
+      if (activeVoicePlayId === recId) activeVoicePlayId = null;
+    } finally {
+      voiceAudioLoading.delete(recId);
+    }
+    if (cur?.id === qId) {
+      renderVoiceSection();
+      if (shouldAutoPlay) {
+        const audioEl = $(`audio[data-rec-audio="${recId}"]`);
+        audioEl?.play().catch(() => {});
+      }
+    }
+  }
+
+  async function deleteVoiceRecording(recId) {
+    if (!isOwnerSession() || !sb || !cur) return;
+    const qId = cur.id;
+    const list = recordingsByQ.get(qId) || [];
+    const rec = list.find(r => r.id === recId);
+    if (!rec) return;
+
+    const name = rec.label || 'this voice explanation';
+    if (!window.confirm(`Delete "${name}"? This cannot be undone.`)) return;
+
+    voiceRec.statusMsg = 'Deleting recording…';
+    voiceRec.statusKind = '';
+    renderVoiceSection();
+
+    try {
+      const { error } = await sb.from('question_recordings').delete().eq('id', recId);
+      if (error) throw error;
+
+      revokeVoiceUrl(recId);
+      voiceAudioErrors.delete(recId);
+      if (activeVoicePlayId === recId) activeVoicePlayId = null;
+      if (voiceRec.replaceId === recId) voiceRec.replaceId = null;
+      recordingsByQ.set(qId, list.filter(r => r.id !== recId));
+
+      sb.storage.from(VOICE_BUCKET).remove([rec.storage_path]).catch(() => {});
+
+      voiceRec.statusMsg = 'Recording deleted.';
+      voiceRec.statusKind = 'ok';
+      if (cur?.id === qId) renderVoiceSection();
+    } catch {
+      voiceRec.statusMsg = 'Could not delete recording. Check your connection and try again.';
+      voiceRec.statusKind = 'err';
+      if (cur?.id === qId) renderVoiceSection();
+    }
+  }
+
   function edit(id) {
     if (!isOwnerSession()) return;
     const found = S.q.find(q => q.id === id);
@@ -1176,8 +1969,14 @@
     modalClosing = false;
     cur = found;
     const q = cur;
+    resetVoiceRecorderState(true);
+    revokeAllVoiceUrls();
+    voiceAudioErrors.clear();
+    activeVoicePlayId = null;
+    voiceRec.questionId = q.id;
     linkEditing = !isHttpUrl(q.url);
     const hasHint = !!String(q.hint || '').trim();
+    const cachedRecs = recordingsByQ.get(q.id) || [];
     const backdrop = $('#q-modal-backdrop');
     const modal = $('#q-modal');
 
@@ -1193,10 +1992,17 @@
           <textarea id="qm-hint" class="qm-hint-input" data-k="hint" placeholder="Optional hint or solution approach&hellip;" aria-label="Hint or solution approach">${E(q.hint || '')}</textarea>
         </div>
       </details>
+      <details id="qm-voice-wrap" class="qm-hint qm-voice">
+        <summary>Voice Explanation<span id="qm-voice-count" class="qm-voice-count" ${cachedRecs.length ? '' : 'hidden'}>${cachedRecs.length}</span><span id="qm-voice-dot" class="qm-hint-dot" ${cachedRecs.length ? '' : 'hidden'}></span></summary>
+        <div id="qm-voice-body" class="qm-voice-body"></div>
+      </details>
       <div class="qm-foot">
         <div id="qm-link-row" class="qm-link-row">${renderModalLinkArea(q)}</div>
         <span id="qm-status" class="qm-status ${dirtyIds.has(q.id) ? '' : 'ok'}" role="status" aria-live="polite">${dirtyIds.has(q.id) ? 'Unsaved' : (unsavedNew.has(q.id) ? 'Ready' : 'Saved')}</span>
       </div>`;
+
+    renderVoiceSection();
+    if (!unsavedNew.has(q.id)) loadRecordingsForQuestion(q.id);
 
     backdrop.hidden = false;
     backdrop.classList.remove('is-closing');
@@ -1235,12 +2041,25 @@
     }
 
     const target = cur;
+    if (voiceRec.phase === 'saving') {
+      window.alert('Please wait for your voice recording to finish saving.');
+      return;
+    }
+    if (voiceRec.phase === 'recording' || voiceRec.phase === 'paused' || voiceRec.phase === 'requesting') {
+      if (!window.confirm('Discard the active voice recording and close?')) return;
+      resetVoiceRecorderState(true);
+    } else if (voiceRec.pendingUpload) {
+      if (!window.confirm('Your latest voice recording failed to upload. Discard it and close?')) return;
+      resetVoiceRecorderState(true);
+    }
+
     const isEmptyNew =
       !String(target.title || '').trim() &&
       !String(target.url || '').trim() &&
       !String(target.notes || '').trim() &&
       !String(target.hint || '').trim() &&
       target.status === 'Not Started' &&
+      !(recordingsByQ.get(target.id)?.length) &&
       unsavedNew.has(target.id);
 
     if (isEmptyNew) {
@@ -1272,6 +2091,10 @@
       modalClosing = false;
       cur = null;
       linkEditing = false;
+      resetVoiceRecorderState(true);
+      revokeAllVoiceUrls();
+      voiceAudioErrors.clear();
+      activeVoicePlayId = null;
       if (backdrop) {
         backdrop.hidden = true;
         backdrop.classList.remove('is-open', 'is-closing');
@@ -1309,6 +2132,10 @@
   document.addEventListener('input', e => {
     if (!isOwnerSession()) return;
     const el = e.target;
+    if (el.id === 'qm-voice-label') {
+      voiceRec.label = el.value.slice(0, 120);
+      return;
+    }
     const k = el.dataset.k;
     if (el.dataset.f) {
       flt[el.dataset.f] = el.value;
@@ -1425,10 +2252,53 @@
       await closeModal();
       return;
     }
-    const b = e.target.closest('[data-v],[data-a],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear]');
+    const b = e.target.closest('[data-v],[data-a],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear],[data-vrec-start],[data-vrec-pause],[data-vrec-resume],[data-vrec-stop],[data-vrec-cancel],[data-vrec-retry],[data-vrec-discard],[data-vrec-cancel-replace],[data-vrec-play],[data-vrec-replace],[data-vrec-del]');
     if (!b || b.closest('#map')) return;
     const d = b.dataset;
-    if (d.logout) {
+    if (d.vrecStart) {
+      startVoiceRecording();
+    } else if (d.vrecPause) {
+      pauseVoiceRecording();
+    } else if (d.vrecResume) {
+      resumeVoiceRecording();
+    } else if (d.vrecStop) {
+      stopAndSaveVoiceRecording();
+    } else if (d.vrecCancel) {
+      cancelVoiceRecording();
+    } else if (d.vrecRetry && voiceRec.pendingUpload) {
+      uploadVoiceRecording(voiceRec.pendingUpload);
+    } else if (d.vrecDiscard) {
+      voiceRec.pendingUpload = null;
+      voiceRec.phase = 'idle';
+      voiceRec.replaceId = null;
+      voiceRec.statusMsg = '';
+      voiceRec.statusKind = '';
+      renderVoiceSection();
+    } else if (d.vrecCancelReplace) {
+      voiceRec.replaceId = null;
+      voiceRec.label = '';
+      renderVoiceSection();
+    } else if (d.vrecPlay) {
+      togglePlayVoiceRecording(d.vrecPlay);
+    } else if (d.vrecReplace && cur) {
+      if (['requesting', 'recording', 'paused', 'saving'].includes(voiceRec.phase)) return;
+      if (voiceRec.pendingUpload) {
+        if (!window.confirm('Discard the unsaved recording and replace this one instead?')) return;
+        voiceRec.pendingUpload = null;
+        voiceRec.phase = 'idle';
+      }
+      const targetRec = (recordingsByQ.get(cur.id) || []).find(r => r.id === d.vrecReplace);
+      if (targetRec) {
+        voiceRec.replaceId = targetRec.id;
+        voiceRec.label = targetRec.label || '';
+        voiceRec.statusMsg = '';
+        voiceRec.statusKind = '';
+        renderVoiceSection();
+        $('#qm-voice-label')?.focus();
+      }
+    } else if (d.vrecDel) {
+      deleteVoiceRecording(d.vrecDel);
+    } else if (d.logout) {
       await signOut();
     } else if (d.v) {
       view = d.v;
@@ -1526,7 +2396,8 @@
   });
 
   window.addEventListener('beforeunload', e => {
-    if (isOwnerSession() && (dirtyIds.size > 0 || saveTimers.size > 0)) {
+    const voiceUnsaved = ['recording', 'paused', 'saving'].includes(voiceRec.phase) || !!voiceRec.pendingUpload;
+    if (isOwnerSession() && (dirtyIds.size > 0 || saveTimers.size > 0 || voiceUnsaved)) {
       flushAllSaves();
       e.preventDefault();
       e.returnValue = '';

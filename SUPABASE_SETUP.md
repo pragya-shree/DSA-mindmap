@@ -98,3 +98,14 @@ Run the commented-out checks in **Section 7** of [supabase/schema.sql](./supabas
 ## Migrating existing browser data
 
 If you already saved questions in your browser's old IndexedDB storage (`dsa-map`), **sign in first**, then open **Menu → Backup** and click **Migrate old browser data** (or use the banner that appears on the List view). Existing data is never read or shown before login.
+
+## Enabling Voice Explanations (existing projects)
+
+For an already-configured Supabase project, open **SQL Editor → New query**, paste the contents of [supabase/voice_notes.sql](./supabase/voice_notes.sql), and click **Run**.
+
+This creates:
+- The strictly private `voice-notes` Storage bucket (`public = false`, 25 MB limit, audio MIME types only)
+- The `public.question_recordings` metadata table with `ENABLE` + `FORCE ROW LEVEL SECURITY`
+- Owner-only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` policies on both `public.question_recordings` and `storage.objects` scoped to `<owner_id>/<question_id>/<recording_id>.<ext>`
+
+Unauthenticated visitors cannot list, upload, stream, or delete audio files. All playback downloads audio using the authenticated owner session (`blob:` URLs revoked on modal close / sign-out) rather than public URLs.
