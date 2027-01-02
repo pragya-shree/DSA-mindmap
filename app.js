@@ -52,6 +52,8 @@
 
   // App state (always empty when unauthenticated)
   let S = { q: [], custom: {} };
+  // Separate public-safe graph projection (labels & links ONLY; zero personal data)
+  let PUB = { q: [], custom: {} };
   let view = innerWidth < 700 ? 'List' : 'Map';
   let open = new Set();
   let sel = '';
@@ -265,6 +267,48 @@
     renderPublicMap();
   }
 
+  // Strictly public-safe read-only loader: queries ONLY projection tables
+  // (public_graph_patterns & public_graph_nodes) containing labels & hierarchy.
+  // Never queries public.questions, custom_patterns, question_recordings, or storage.
+  async function loadPublicGraph() {
+    if (!sb || isOwnerSession()) return;
+    try {
+      const [patRes, nodeRes] = await Promise.all([
+        sb.from('public_graph_patterns').select('topic, name'),
+        sb.from('public_graph_nodes').select('title, links')
+      ]);
+
+      const custom = {};
+      if (!patRes.error && Array.isArray(patRes.data)) {
+        for (const row of patRes.data) {
+          const topic = String(row?.topic || '').trim();
+          const name = String(row?.name || '').trim();
+          if (!topic || !name || !TAX.some(t => t.n === topic)) continue;
+          if (!(custom[topic] ||= []).includes(name)) custom[topic].push(name);
+        }
+      }
+
+      const q = [];
+      if (!nodeRes.error && Array.isArray(nodeRes.data)) {
+        for (const row of nodeRes.data) {
+          const title = String(row?.title || '').trim();
+          const links = Array.isArray(row?.links)
+            ? row.links.filter(l => typeof l === 'string' && l.includes('|'))
+            : [];
+          if (!title || !links.length) continue;
+          q.push({ title, links });
+        }
+        // Sort alphabetically so creation/solve order is never exposed
+        q.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
+      }
+
+      PUB = { q, custom };
+      if (!isOwnerSession()) drawMap();
+    } catch {
+      // Silently fall back to static taxonomy.js when offline or before SQL setup
+    }
+  }
+
   // --------------------------------------------------------------------------
   // Auth UI
   // --------------------------------------------------------------------------
@@ -416,6 +460,7 @@
           await sb.auth.signOut({ scope: 'local' });
           clearPrivateState();
           enterPublicPreview();
+          loadPublicGraph();
           authMode = 'login';
           renderAuthForm('Access denied. This private tracker is restricted to the authorized owner account.', 'err');
           return;
@@ -424,6 +469,7 @@
         ownerUser = user;
         isVerifiedOwner = true;
         mode = 'owner';
+        PUB = { q: [], custom: {} };
         open = new Set();
         sel = '';
         view = innerWidth < 700 ? 'List' : 'Map';
@@ -462,6 +508,7 @@
     enterPublicPreview();
     authMode = 'login';
     $('#auth-screen').hidden = true;
+    loadPublicGraph();
   }
 
   // --------------------------------------------------------------------------
@@ -797,16 +844,29 @@
   }
 
   // --------------------------------------------------------------------------
-  // Mindmap & Views (Public Read-Only Taxonomy vs. Private Owner Workspace)
+  // Mindmap & Views (Public Read-Only Graph vs. Private Owner Workspace)
   // --------------------------------------------------------------------------
-  const publicNodeIds = new Set();
-  TAX.forEach((t, i) => {
-    publicNodeIds.add('t' + i);
-    t.p.forEach(p => publicNodeIds.add(key(i, p)));
-  });
+  const publicPats = i => [...new Set([...TAX[i].p, ...(PUB.custom[TAX[i].n] || [])])];
+  const publicInP = k => PUB.q.filter(q => q.links.some(l => l === k || l.startsWith(k + ' › ')));
 
   function isValidPublicNodeId(id) {
-    return publicNodeIds.has(id);
+    if (!id || typeof id !== 'string') return false;
+    if (id.startsWith('pq:')) {
+      const idx = Number(id.slice(3));
+      return Number.isInteger(idx) && idx >= 0 && idx < PUB.q.length;
+    }
+    if (id[0] === 't' && !id.includes('|')) {
+      const idx = Number(id.slice(1));
+      return Number.isInteger(idx) && idx >= 0 && idx < TAX.length;
+    }
+    if (id.includes('|')) {
+      const sep = id.indexOf('|');
+      const topicName = id.slice(0, sep);
+      const patName = id.slice(sep + 1);
+      const idx = TAX.findIndex(t => t.n === topicName);
+      return idx >= 0 && publicPats(idx).includes(patName);
+    }
+    return false;
   }
 
   function publicTree() {
@@ -814,16 +874,25 @@
     return TAX.map((t, i) => {
       const id = 't' + i;
       const c = COL[i];
+      const topicPats = publicPats(i);
       const pn = p => {
         const k = key(i, p);
-        const subs = t.p.filter(z => z.startsWith(p + ' › ')).map(pn);
-        return node(k, p.split(' › ').pop(), c, subs, 'o:' + k, isSpecialPat(p) ? { special: 1 } : undefined);
+        const subs = topicPats.filter(z => z.startsWith(p + ' › ')).map(pn);
+        const qs = open.has(k)
+          ? publicInP(k)
+              .filter(q => q.links.includes(k))
+              .map(q => {
+                const pqIdx = PUB.q.indexOf(q);
+                return node('pq:' + pqIdx, `◦ ${q.title}`, '#9fa6cf', [], 'pq:' + pqIdx, { pubQ: 1 });
+              })
+          : [];
+        return node(k, p.split(' › ').pop(), c, [...subs, ...qs], 'o:' + k, isSpecialPat(p) ? { special: 1 } : undefined);
       };
       return node(
         id,
         t.n,
         c,
-        open.has(id) ? t.p.filter(p => !p.includes(' › ')).map(pn) : [],
+        open.has(id) ? topicPats.filter(p => !p.includes(' › ')).map(pn) : [],
         'o:' + id,
         { top: 1 }
       );
@@ -878,7 +947,7 @@
       const sx = d > 0 ? x : x - w;
       const m = (px + x) / 2;
       const dash = n.special ? ' stroke-dasharray="5 3"' : '';
-      const cls = n.special ? ' class="node-special"' : '';
+      const cls = n.special ? ' class="node-special"' : (n.pubQ ? ' class="node-pub-q"' : '');
       const fill = n.top ? n.color : (n.special ? '#121f66' : '#0b1756');
       const rectExtra = n.special ? ' stroke-dasharray="5 3" stroke-width="1.5"' : '';
       const icon = n.special ? bulbIcon(sx + 16, y - 0.5) : '';
@@ -919,22 +988,31 @@
         return;
       }
       let title = '';
-      let detail = 'Read-only preview';
-      if (sel[0] === 't' && !sel.includes('|')) {
-        const topic = TAX[+sel.slice(1)];
+      let detail = 'Public Read-Only Preview';
+      if (sel.startsWith('pq:')) {
+        const pq = PUB.q[Number(sel.slice(3))];
+        if (!pq) { el.hidden = true; return; }
+        const pathLabel = pq.links.map(l => l.replace('|', ' › ')).join(' · ');
+        title = pq.title;
+        detail = `${pathLabel} · Public Read-Only Preview · Sign in as owner for notes & details`;
+      } else if (sel[0] === 't' && !sel.includes('|')) {
+        const topicIdx = Number(sel.slice(1));
+        const topic = TAX[topicIdx];
         if (!topic) { el.hidden = true; return; }
-        const count = topic.p.filter(p => !p.includes(' › ')).length;
+        const count = publicPats(topicIdx).filter(p => !p.includes(' › ')).length;
         title = topic.n;
-        detail = `${count} patterns · Read-only preview`;
+        detail = `${count} patterns · Public Read-Only Preview`;
       } else {
-        const [topicName, patName] = sel.split('|');
-        const topic = TAX.find(t => t.n === topicName);
-        if (!topic) { el.hidden = true; return; }
-        const subCount = topic.p.filter(z => z.startsWith(patName + ' › ')).length;
+        const sep = sel.indexOf('|');
+        const topicName = sel.slice(0, sep);
+        const patName = sel.slice(sep + 1);
+        const topicIdx = TAX.findIndex(t => t.n === topicName);
+        if (topicIdx < 0) { el.hidden = true; return; }
+        const subCount = publicPats(topicIdx).filter(z => z.startsWith(patName + ' › ')).length;
         title = `${topicName} › ${patName}`;
         detail = subCount
-          ? `${subCount} sub-patterns · Read-only preview`
-          : 'Read-only preview · Owner login required for questions & notes';
+          ? `${subCount} sub-patterns · Public Read-Only Preview`
+          : 'Public Read-Only Preview · Owner login required for notes & details';
       }
       el.hidden = false;
       el.innerHTML = `<b>${E(title)}</b><small class="info-sub">${E(detail)}</small>`;
@@ -1041,8 +1119,16 @@
     const t = a.slice(0, i);
     const v = a.slice(i + 1);
 
-    // Public preview allows ONLY expanding/collapsing static taxonomy branches.
+    // Public preview allows ONLY expanding/collapsing branches and neutral
+    // selection of public question title nodes (never opens modals or private data).
     if (!isOwnerSession()) {
+      if (t === 'pq') {
+        const id = 'pq:' + v;
+        if (!isValidPublicNodeId(id)) return;
+        sel = id;
+        info();
+        return;
+      }
       if (t !== 'o' || !isValidPublicNodeId(v)) return;
       sel = v;
       open.has(v) ? open.delete(v) : open.add(v);
@@ -2591,28 +2677,32 @@
         enterPublicPreview();
         authMode = 'login';
         $('#auth-screen').hidden = true;
+        loadPublicGraph();
       }
     });
 
     if (isRecoveryUrl) return;
 
-    // 2. Only validate with Supabase if a session token already exists locally.
-    //    Anonymous visitors trigger ZERO Supabase API requests.
+    // 2. If no local session exists, load ONLY the public-safe graph projection
+    //    (labels & hierarchy only; zero private data tables queried).
     try {
       const { data: sessionData } = await sb.auth.getSession();
       if (!sessionData?.session) {
         if (wantsLogin) openLoginOverlay();
+        await loadPublicGraph();
         return;
       }
       const { data, error } = await sb.auth.getUser();
       if (authMode === 'recovery') return;
       if (error || !data?.user) {
         if (wantsLogin) openLoginOverlay();
+        await loadPublicGraph();
         return;
       }
       await verifyAndBoot(data.user);
     } catch {
       if (wantsLogin) openLoginOverlay('Unable to verify session. Please sign in again.', 'err');
+      await loadPublicGraph();
     }
   }
 

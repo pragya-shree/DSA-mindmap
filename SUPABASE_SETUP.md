@@ -109,3 +109,17 @@ This creates:
 - Owner-only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` policies on both `public.question_recordings` and `storage.objects` scoped to `<owner_id>/<question_id>/<recording_id>.<ext>`
 
 Unauthenticated visitors cannot list, upload, stream, or delete audio files. All playback downloads audio using the authenticated owner session (`blob:` URLs revoked on modal close / sign-out) rather than public URLs.
+
+## Enabling Public Read-Only Graph Mode
+
+To let unauthenticated visitors explore the complete graph (all categories, patterns, custom patterns, and question titles **only**) with zero access to private data:
+
+1. Open **Supabase Dashboard → SQL Editor → New query**.
+2. Paste and run [supabase/public_graph.sql](./supabase/public_graph.sql).
+
+This creates separate read-only projection tables synced automatically by server-side triggers:
+- `public.public_graph_patterns` (`topic`, `name` only)
+- `public.public_graph_nodes` (`node_key`, `title`, `links` only)
+- `public.public_graph_map` (locked bridge table; zero grants to `anon` or `authenticated`)
+
+All existing RLS policies on `public.questions`, `public.custom_patterns`, `public.question_recordings`, `public.app_owner`, and the private `voice-notes` Storage bucket remain completely unchanged. Public visitors can never read notes, hints, code, URLs, difficulty, status, solve/revision dates, or voice recordings, and cannot modify anything.
