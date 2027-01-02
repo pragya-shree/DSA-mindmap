@@ -1961,6 +1961,150 @@
     }
   }
 
+  function buildMoveOptions(currentLink) {
+    let found = false;
+    const groups = TAX.map((t, i) => {
+      const opts = pats(i).map(p => {
+        const k = key(i, p);
+        const isSel = k === currentLink;
+        if (isSel) found = true;
+        return `<option value="${E(k)}" ${isSel ? 'selected' : ''}>${E(p)}</option>`;
+      }).join('');
+      return `<optgroup label="${E(t.n)}">${opts}</optgroup>`;
+    }).join('');
+    if (!found && currentLink) {
+      const [tn, pn] = currentLink.split('|');
+      return `<option value="${E(currentLink)}" selected>${E(tn ? `${tn} › ${pn || ''}` : currentLink)}</option>${groups}`;
+    }
+    return groups;
+  }
+
+  function finishCloseModal() {
+    const backdrop = $('#q-modal-backdrop');
+    modalClosing = true;
+    const finish = () => {
+      closeTimer = null;
+      modalClosing = false;
+      cur = null;
+      linkEditing = false;
+      resetVoiceRecorderState(true);
+      revokeAllVoiceUrls();
+      voiceAudioErrors.clear();
+      activeVoicePlayId = null;
+      if (backdrop) {
+        backdrop.hidden = true;
+        backdrop.classList.remove('is-open', 'is-closing');
+      }
+      const modal = $('#q-modal');
+      if (modal) modal.innerHTML = '';
+      render();
+    };
+
+    if (backdrop && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      backdrop.classList.remove('is-open');
+      backdrop.classList.add('is-closing');
+      closeTimer = setTimeout(finish, 190);
+    } else {
+      finish();
+    }
+  }
+
+  async function moveCurrentQuestion(targetKey) {
+    if (!isOwnerSession() || !cur || !targetKey || !targetKey.includes('|')) return;
+    const currentLinks = Array.isArray(cur.links) ? cur.links : [];
+    if (currentLinks[0] === targetKey) return;
+
+    const rest = currentLinks.slice(1).filter(l => l && l !== targetKey);
+    const prevLinks = currentLinks;
+    cur.links = [targetKey, ...rest];
+    cur.updated = Date.now();
+
+    const [topicName] = targetKey.split('|');
+    const topicIdx = TAX.findIndex(t => t.n === topicName);
+    if (topicIdx >= 0) open.add('t' + topicIdx);
+    open.add(targetKey);
+    sel = targetKey;
+
+    if (unsavedNew.has(cur.id)) {
+      setSync('Ready');
+      return;
+    }
+
+    if (saveTimers.has(cur.id)) {
+      clearTimeout(saveTimers.get(cur.id));
+      saveTimers.delete(cur.id);
+    }
+    setSync('Moving…');
+    const ok = await persistQuestion(cur);
+    if (!ok) {
+      cur.links = prevLinks;
+      const moveSel = $('#qm-move');
+      if (moveSel && prevLinks[0]) moveSel.value = prevLinks[0];
+      setSync('Move failed', 'err');
+      return;
+    }
+    setSync('Moved', 'ok');
+    render();
+    // Re-sync status text inside open modal after background map refresh
+    const ms = $('#qm-status');
+    if (ms) {
+      ms.textContent = 'Moved';
+      ms.className = 'qm-status ok';
+    }
+  }
+
+  async function deleteCurrentQuestion() {
+    if (!isOwnerSession() || !cur || modalClosing) return;
+    if (voiceRec.phase === 'saving') {
+      window.alert('Please wait for your voice recording to finish saving.');
+      return;
+    }
+
+    const target = cur;
+    const title = String(target.title || '').trim() || 'Untitled question';
+    const cachedRecs = recordingsByQ.get(target.id) || [];
+    const recNote = cachedRecs.length
+      ? ` and its ${cachedRecs.length} voice recording${cachedRecs.length === 1 ? '' : 's'}`
+      : '';
+    if (!window.confirm(`Delete "${title}"${recNote}? This cannot be undone.`)) return;
+
+    const delBtn = $('#qm-delete');
+    if (delBtn) delBtn.disabled = true;
+
+    let audioPaths = cachedRecs.map(r => r.storage_path).filter(Boolean);
+    if (!unsavedNew.has(target.id) && sb) {
+      try {
+        const { data, error } = await sb
+          .from('question_recordings')
+          .select('storage_path')
+          .eq('question_id', target.id);
+        if (!error && Array.isArray(data)) {
+          audioPaths = [...new Set([...audioPaths, ...data.map(r => r.storage_path).filter(Boolean)])];
+        }
+      } catch {
+        // Ignore missing table / transient read error; question delete still proceeds
+      }
+    }
+
+    resetVoiceRecorderState(true);
+    const ok = await deleteQuestionFromCloud(target.id);
+    if (!ok) {
+      if (delBtn) delBtn.disabled = false;
+      return;
+    }
+
+    if (audioPaths.length && sb) {
+      sb.storage.from(VOICE_BUCKET).remove(audioPaths).catch(() => {});
+    }
+
+    recordingsByQ.delete(target.id);
+    voiceLoadingQs.delete(target.id);
+    voiceLoadErrors.delete(target.id);
+    S.q = S.q.filter(item => item.id !== target.id);
+    tally();
+    finishCloseModal();
+  }
+
   function edit(id) {
     if (!isOwnerSession()) return;
     const found = S.q.find(q => q.id === id);
@@ -1998,7 +2142,11 @@
       </details>
       <div class="qm-foot">
         <div id="qm-link-row" class="qm-link-row">${renderModalLinkArea(q)}</div>
-        <span id="qm-status" class="qm-status ${dirtyIds.has(q.id) ? '' : 'ok'}" role="status" aria-live="polite">${dirtyIds.has(q.id) ? 'Unsaved' : (unsavedNew.has(q.id) ? 'Ready' : 'Saved')}</span>
+        <div class="qm-foot-actions">
+          <select id="qm-move" class="qm-move" aria-label="Move question to category" title="Move to category">${buildMoveOptions(q.links[0] || '')}</select>
+          <button type="button" id="qm-delete" class="qm-delete" data-qdel="1" aria-label="Delete question">Delete</button>
+          <span id="qm-status" class="qm-status ${dirtyIds.has(q.id) ? '' : 'ok'}" role="status" aria-live="polite">${dirtyIds.has(q.id) ? 'Unsaved' : (unsavedNew.has(q.id) ? 'Ready' : 'Saved')}</span>
+        </div>
       </div>`;
 
     renderVoiceSection();
@@ -2084,33 +2232,7 @@
       }
     }
 
-    modalClosing = true;
-    const backdrop = $('#q-modal-backdrop');
-    const finish = () => {
-      closeTimer = null;
-      modalClosing = false;
-      cur = null;
-      linkEditing = false;
-      resetVoiceRecorderState(true);
-      revokeAllVoiceUrls();
-      voiceAudioErrors.clear();
-      activeVoicePlayId = null;
-      if (backdrop) {
-        backdrop.hidden = true;
-        backdrop.classList.remove('is-open', 'is-closing');
-      }
-      const modal = $('#q-modal');
-      if (modal) modal.innerHTML = '';
-      render();
-    };
-
-    if (backdrop && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      backdrop.classList.remove('is-open');
-      backdrop.classList.add('is-closing');
-      closeTimer = setTimeout(finish, 190);
-    } else {
-      finish();
-    }
+    finishCloseModal();
   }
 
   function downloadBackup() {
@@ -2210,7 +2332,12 @@
   });
 
   document.addEventListener('change', async e => {
-    if (!isOwnerSession() || e.target.id !== 'imp') return;
+    if (!isOwnerSession()) return;
+    if (e.target.id === 'qm-move') {
+      await moveCurrentQuestion(e.target.value);
+      return;
+    }
+    if (e.target.id !== 'imp') return;
     const file = e.target.files?.[0];
     if (!file) return;
     const msg = $('#msg');
@@ -2252,10 +2379,12 @@
       await closeModal();
       return;
     }
-    const b = e.target.closest('[data-v],[data-a],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear],[data-vrec-start],[data-vrec-pause],[data-vrec-resume],[data-vrec-stop],[data-vrec-cancel],[data-vrec-retry],[data-vrec-discard],[data-vrec-cancel-replace],[data-vrec-play],[data-vrec-replace],[data-vrec-del]');
+    const b = e.target.closest('[data-v],[data-a],[data-close],[data-rev],[data-day],[data-x],[data-show],[data-np],[data-sum],[data-logout],[data-migrate],[data-dismiss-migrate],[data-url-edit],[data-url-clear],[data-qdel],[data-vrec-start],[data-vrec-pause],[data-vrec-resume],[data-vrec-stop],[data-vrec-cancel],[data-vrec-retry],[data-vrec-discard],[data-vrec-cancel-replace],[data-vrec-play],[data-vrec-replace],[data-vrec-del]');
     if (!b || b.closest('#map')) return;
     const d = b.dataset;
-    if (d.vrecStart) {
+    if (d.qdel) {
+      await deleteCurrentQuestion();
+    } else if (d.vrecStart) {
       startVoiceRecording();
     } else if (d.vrecPause) {
       pauseVoiceRecording();
