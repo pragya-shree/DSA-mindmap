@@ -150,6 +150,10 @@ header>*{pointer-events:auto}
 .info{right:70px}
 #map{background:radial-gradient(#F5EBDD1f 1px,transparent 1.5px) 0 0/26px 26px,radial-gradient(ellipse at center,#16247a,var(--bg) 70%)}
 #map g[data-a] rect{transition:filter .15s}#map g[data-a]:hover rect{filter:brightness(1.35)}
+#map g.node-special rect{filter:drop-shadow(0 0 4px rgba(242,198,109,.18))}
+#map g.node-special:hover rect{filter:brightness(1.35) drop-shadow(0 0 6px rgba(242,198,109,.35))}
+details.special-pat>summary{display:flex;align-items:center;gap:6px;border-left:2px dashed rgba(242,198,109,.55);padding-left:8px;margin-left:-2px}
+.list-bulb{flex-shrink:0}
 
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}
 .migrate-banner{background:#12206a;border:1px solid var(--coral);border-radius:12px;padding:10px 14px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}

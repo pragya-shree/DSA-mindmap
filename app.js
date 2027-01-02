@@ -2,9 +2,11 @@
   'use strict';
 
   // Static, public-safe taxonomy (no personal data; loaded from taxonomy.js)
-  const PUBLIC_TAX = window.DSA_PUBLIC_TAXONOMY || { topics: [], colors: [] };
+  const PUBLIC_TAX = window.DSA_PUBLIC_TAXONOMY || { topics: [], colors: [], specialPattern: 'Special Tricks & Observations' };
   const TAX = PUBLIC_TAX.topics;
   const COL = PUBLIC_TAX.colors;
+  const SPECIAL_PATTERN = PUBLIC_TAX.specialPattern || 'Special Tricks & Observations';
+  const isSpecialPat = p => String(p || '').split(' › ')[0] === SPECIAL_PATTERN;
   const ST = ['Not Started', 'Attempted', 'Solved', 'Revision Needed'];
   const DIFFS = ['Easy', 'Medium', 'Hard'];
   const MARK = {
@@ -815,7 +817,7 @@
       const pn = p => {
         const k = key(i, p);
         const subs = t.p.filter(z => z.startsWith(p + ' › ')).map(pn);
-        return node(k, p.split(' › ').pop(), c, subs, 'o:' + k);
+        return node(k, p.split(' › ').pop(), c, subs, 'o:' + k, isSpecialPat(p) ? { special: 1 } : undefined);
       };
       return node(
         id,
@@ -847,7 +849,7 @@
               node('add', '+ Add question', c, [], 'add:' + k)
             ]
           : [];
-        return node(k, `${p.split(' › ').pop()}  ${y.n}`, c, [...subs, ...qs], 'o:' + k);
+        return node(k, `${p.split(' › ').pop()}  ${y.n}`, c, [...subs, ...qs], 'o:' + k, isSpecialPat(p) ? { special: 1 } : undefined);
       };
       return node(id, `${t.n}  ${x.n}`, c, open.has(id) ? pats(i).filter(p => !p.includes(' › ')).map(pn) : [], 'o:' + id, { top: 1 });
     });
@@ -867,13 +869,21 @@
 
   function drawMap() {
     let out = '';
-    const W = n => n.label.length * (n.top ? 9 : 8) + 30;
+    const W = n => n.label.length * (n.top ? 9 : 8) + 30 + (n.special ? 20 : 0);
     const size = n => (n.h = Math.max(n.top ? 50 : 40, n.kids.reduce((s, k) => s + size(k), 0)));
+    const bulbIcon = (bx, by) =>
+      `<g transform="translate(${bx} ${by})" fill="none" stroke="#f2c66d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M0-5.2a4 4 0 0 0-2.4 7.2c.5.4.8 1 .8 1.6h3.2c0-.6.3-1.2.8-1.6A4 4 0 0 0 0-5.2Z" fill="#f2c66d" fill-opacity=".22"/><line x1="-1.5" y1="5.2" x2="1.5" y2="5.2"/></g>`;
     const place = (n, x, y, d, px, py) => {
       const w = W(n);
       const sx = d > 0 ? x : x - w;
       const m = (px + x) / 2;
-      out += `<path d="M${px} ${py}C${m} ${py} ${m} ${y} ${x} ${y}" fill="none" stroke="${n.color}" stroke-width="${n.top ? 4 : 2}" opacity=".75"/><g data-a="${E(n.a)}" tabindex="0" role="button"><rect x="${sx}" y="${y - (n.top ? 19 : 15)}" width="${w}" height="${n.top ? 38 : 30}" rx="${n.top ? 19 : 15}" fill="${n.top ? n.color : '#0b1756'}" stroke="${n.color}"/><text x="${sx + w / 2}" y="${y + 5}" text-anchor="middle" ${n.top ? 'style="fill:#020C45;font-weight:700"' : ''}>${E(n.label)}</text></g>`;
+      const dash = n.special ? ' stroke-dasharray="5 3"' : '';
+      const cls = n.special ? ' class="node-special"' : '';
+      const fill = n.top ? n.color : (n.special ? '#121f66' : '#0b1756');
+      const rectExtra = n.special ? ' stroke-dasharray="5 3" stroke-width="1.5"' : '';
+      const icon = n.special ? bulbIcon(sx + 16, y - 0.5) : '';
+      const tx = n.special ? sx + w / 2 + 9 : sx + w / 2;
+      out += `<path d="M${px} ${py}C${m} ${py} ${m} ${y} ${x} ${y}" fill="none" stroke="${n.color}" stroke-width="${n.top ? 4 : 2}"${dash} opacity=".75"/><g data-a="${E(n.a)}"${cls} tabindex="0" role="button"><rect x="${sx}" y="${y - (n.top ? 19 : 15)}" width="${w}" height="${n.top ? 38 : 30}" rx="${n.top ? 19 : 15}" fill="${fill}" stroke="${n.color}"${rectExtra}/>${icon}<text x="${tx}" y="${y + 5}" text-anchor="middle" ${n.top ? 'style="fill:#020C45;font-weight:700"' : ''}>${E(n.label)}</text></g>`;
       let cy = y - n.kids.reduce((s, k) => s + k.h, 0) / 2;
       for (const k of n.kids) {
         place(k, x + d * (w + 46), cy + k.h / 2, d, x + d * w, y);
@@ -1155,8 +1165,9 @@
 
     let h = '';
     if (view === 'List') {
+      const bulb = '<svg class="list-bulb" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a4.2 4.2 0 0 0-2.5 7.6c.5.4.9 1 .9 1.7h3.2c0-.7.4-1.3.9-1.7A4.2 4.2 0 0 0 8 2Z" fill="#f2c66d" fill-opacity=".28" stroke="#f2c66d" stroke-width="1.3"/><line x1="6.3" y1="13.2" x2="9.7" y2="13.2" stroke="#f2c66d" stroke-width="1.3" stroke-linecap="round"/></svg>';
       const html = n => n.a.startsWith('o:')
-        ? `<details ${open.has(n.id) ? 'open' : ''}><summary data-sum="${E(n.id)}" style="color:${n.color}">${E(n.label)}</summary>${n.kids.map(html).join('')}</details>`
+        ? `<details ${open.has(n.id) ? 'open' : ''}${n.special ? ' class="special-pat"' : ''}><summary data-sum="${E(n.id)}" style="color:${n.color}">${n.special ? bulb : ''}${E(n.label)}</summary>${n.kids.map(html).join('')}</details>`
         : `<div class="row"><b data-a="${E(n.a)}" tabindex="0" style="color:${n.color}">${E(n.label)}</b></div>`;
       h = legacyBanner + tree().map(html).join('');
     }

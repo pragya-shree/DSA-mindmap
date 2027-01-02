@@ -24,11 +24,15 @@ Bit Manipulation:Basic Operations,Counting Set Bits,XOR Tricks
 Advanced Patterns:Two Pointers,Meet in the Middle,Sweep Line
 Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`;
 
+  const SPECIAL_PATTERN = 'Special Tricks & Observations';
+
   const topics = RAW_TAXONOMY.split('\n').map(line => {
     const [n, p] = line.split(':');
+    const patterns = p.split(',');
+    if (!patterns.includes(SPECIAL_PATTERN)) patterns.push(SPECIAL_PATTERN);
     return Object.freeze({
       n,
-      p: Object.freeze(p.split(','))
+      p: Object.freeze(patterns)
     });
   });
 
@@ -38,6 +42,7 @@ Range Structures:Prefix Sum,Segment Tree,Fenwick Tree (BIT)`;
 
   window.DSA_PUBLIC_TAXONOMY = Object.freeze({
     topics: Object.freeze(topics),
-    colors
+    colors,
+    specialPattern: SPECIAL_PATTERN
   });
 })();
